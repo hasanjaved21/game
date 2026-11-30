@@ -1408,14 +1408,159 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
       [disembarkBoat, fitToScreen, syncStatsNow]
     );
 
-    // Keyboard shortcuts (Esc clear, Ctrl+A select all, R fit map)
+    // Keyboard shortcuts (Esc clear, Ctrl+A select all, R fit map, Delete remove selected)
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
-        const tag = (e.target as HTMLElement)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
 
         if (e.code === 'Space') {
           spacePressedRef.current = true;
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
+          if (propsRef.current.swapPickMode !== 'IDLE') return;
+          const unitsToDelete = unitsRef.current.filter((u) => u.selected);
+          const boatsToDelete = boatsRef.current.filter((b) => b.selected);
+          if (unitsToDelete.length === 0 && boatsToDelete.length === 0) return;
+
+          e.preventDefault();
+          const deleteUnitIds = new Set(unitsToDelete.map((u) => u.id));
+          const deleteBoatIds = new Set(boatsToDelete.map((b) => b.id));
+          const teamMap = new Map(teamsRef.current.map((t) => [t.id, t]));
+
+          for (const u of unitsToDelete) {
+            const color = teamMap.get(u.teamId)?.color ?? '#64748B';
+            for (let k = 0; k < 6; k++) {
+              const ang = (Math.PI * 2 * k) / 6;
+              const spd = 24 + Math.random() * 40;
+              particlesRef.current.push({
+                id: `del-${Date.now()}-${Math.random()}`,
+                x: u.x,
+                y: u.y,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                radius: 1.8,
+                color,
+                alpha: 0.95,
+                decay: 2.3,
+              });
+            }
+          }
+
+          for (const b of boatsToDelete) {
+            const color = teamMap.get(b.teamId)?.color ?? '#0F172A';
+            for (let k = 0; k < 12; k++) {
+              const ang = (Math.PI * 2 * k) / 12;
+              const spd = 35 + Math.random() * 60;
+              particlesRef.current.push({
+                id: `bdel-${Date.now()}-${Math.random()}`,
+                x: b.x,
+                y: b.y,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd,
+                radius: 2.5,
+                color: k % 2 === 0 ? color : '#38BDF8',
+                alpha: 0.95,
+                decay: 1.8,
+              });
+            }
+          }
+
+          const allItems = [
+            ...unitsToDelete.map((u) => ({
+              x: u.x,
+              y: u.y,
+              teamId: u.teamId,
+            })),
+            ...boatsToDelete.map((b) => ({
+              x: b.x,
+              y: b.y,
+              teamId: b.teamId,
+            })),
+          ];
+          const avgX =
+            allItems.reduce((s, item) => s + item.x, 0) / allItems.length;
+          const avgY =
+            allItems.reduce((s, item) => s + item.y, 0) / allItems.length;
+          const firstColor =
+            teamMap.get(allItems[0].teamId)?.color ?? '#0F172A';
+
+          const labelParts: string[] = [];
+          if (unitsToDelete.length > 0) {
+            labelParts.push(
+              `${unitsToDelete.length} ${
+                unitsToDelete.length === 1 ? 'member' : 'members'
+              }`
+            );
+          }
+          if (boatsToDelete.length > 0) {
+            labelParts.push(
+              `${boatsToDelete.length} ${
+                boatsToDelete.length === 1 ? 'boat' : 'boats'
+              }`
+            );
+          }
+
+          floatingTextsRef.current.push({
+            id: `ft-del-${Date.now()}`,
+            x: avgX,
+            y: avgY - 10,
+            text:
+              unitsToDelete.length === 0 && boatsToDelete.length > 0
+                ? `-${boatsToDelete.length} ${
+                    boatsToDelete.length === 1 ? 'Boat' : 'Boats'
+                  } Deleted`
+                : `-${unitsToDelete.length + boatsToDelete.length} Deleted`,
+            color: firstColor,
+            alpha: 1,
+            vy: -16,
+          });
+
+          if (deleteUnitIds.size > 0) {
+            unitsRef.current = unitsRef.current.filter(
+              (u) => !deleteUnitIds.has(u.id)
+            );
+          }
+          if (deleteBoatIds.size > 0) {
+            boatsRef.current = boatsRef.current.filter(
+              (b) => !deleteBoatIds.has(b.id)
+            );
+          }
+
+          if (
+            (hoverTargetRef.current?.type === 'UNIT' &&
+              deleteUnitIds.has(hoverTargetRef.current.id)) ||
+            (hoverTargetRef.current?.type === 'BOAT' &&
+              deleteBoatIds.has(hoverTargetRef.current.id))
+          ) {
+            hoverTargetRef.current = null;
+          }
+
+          soundEngine.playElimination();
+          const uniqueTeams = Array.from(
+            new Set(allItems.map((item) => item.teamId))
+          );
+          const singleTeamName =
+            uniqueTeams.length === 1
+              ? teamMap.get(uniqueTeams[0])?.name
+              : undefined;
+          callbacksRef.current.onBattleLog({
+            id: `del-log-${Date.now()}`,
+            text: singleTeamName
+              ? `Deleted ${labelParts.join(' & ')} (${singleTeamName})`
+              : `Deleted ${labelParts.join(' & ')}`,
+            color: firstColor,
+            timestamp: Date.now(),
+          });
+
+          syncStatsNow();
         } else if (e.key === 'Escape') {
           for (const u of unitsRef.current) u.selected = false;
           for (const b of boatsRef.current) b.selected = false;

@@ -726,8 +726,8 @@ export default function App() {
                 </span>
                 <span className="text-slate-500">
                   {selectedBoatCount > 0
-                    ? 'Click water to sail or click land to unload'
-                    : 'Click map to move · Bring near boat for top Load'}
+                    ? 'Click water to sail or click land to unload · Del to delete'
+                    : 'Click map to move · Bring near boat for top Load · Del to delete'}
                 </span>
                 <button
                   type="button"
