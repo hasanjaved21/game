@@ -11,6 +11,7 @@ import {
   BattleLogEntry,
   Boat,
   FloatingText,
+  NuclearBomb,
   Particle,
   Projectile,
   Team,
@@ -43,6 +44,7 @@ export interface BattleCanvasHandle {
     teams: Team[];
     units: ArmyUnit[];
     boats: Boat[];
+    bombsByTeam: Record<string, number>;
   };
   resetWorld: (world: {
     teams: Team[];
@@ -54,6 +56,14 @@ export interface BattleCanvasHandle {
     unitCount?: number
   ) => { homeX: number; homeY: number; dockX: number; dockY: number };
   convertMembers: (fromTeamId: string, toTeamId: string, count?: number) => void;
+  buyBomb: (teamId: string) => void;
+  exchangePlaces: (
+    teamIdA: string,
+    teamIdB: string,
+    count: number | 'ALL',
+    includeBoats?: boolean
+  ) => void;
+  swapSelectedUnits: (firstIds: string[], secondIds: string[]) => void;
 }
 
 export interface TopBoatAction {
@@ -69,13 +79,22 @@ interface BattleCanvasProps {
   teams: Team[];
   initialUnits: ArmyUnit[];
   initialBoats: Boat[];
+  initialBombs?: Record<string, number>;
   alliances: Record<string, string[]>;
+  nukeTargetingTeamId?: string | null;
+  onNukeLaunched?: () => void;
+  swapPickMode?: 'IDLE' | 'PICK_FIRST' | 'PICK_SECOND';
+  swapFirstIds?: string[];
+  swapSecondIds?: string[];
+  onSwapPickChange?: (step: 'PICK_FIRST' | 'PICK_SECOND', nextIds: string[]) => void;
   onStatsSync: (
     unitCounts: Record<string, number>,
     boatStatus: Record<string, { alive: boolean; passengers: number }>,
     selectedUnitCount: number,
     selectedBoatCount: number,
-    topBoatAction: TopBoatAction | null
+    topBoatAction: TopBoatAction | null,
+    bombCounts: Record<string, number>,
+    nonKingLandCounts: Record<string, number>
   ) => void;
   onBattleLog: (entry: BattleLogEntry) => void;
 }
@@ -107,7 +126,14 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
       teams,
       initialUnits,
       initialBoats,
+      initialBombs = {},
       alliances,
+      nukeTargetingTeamId = null,
+      onNukeLaunched,
+      swapPickMode = 'IDLE',
+      swapFirstIds = [],
+      swapSecondIds = [],
+      onSwapPickChange,
       onStatsSync,
       onBattleLog,
     },
@@ -123,6 +149,8 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
     const unitsRef = useRef<ArmyUnit[]>(initialUnits.map((u) => ({ ...u })));
     const boatsRef = useRef<Boat[]>(initialBoats.map((b) => ({ ...b })));
     const teamsRef = useRef<Team[]>(teams.map((t) => ({ ...t })));
+    const bombsByTeamRef = useRef<Record<string, number>>({ ...initialBombs });
+    const activeBombsRef = useRef<NuclearBomb[]>([]);
     const projectilesRef = useRef<Projectile[]>([]);
     const particlesRef = useRef<Particle[]>([]);
     const floatingTextsRef = useRef<FloatingText[]>([]);
@@ -137,18 +165,30 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
 
     const propsRef = useRef({
       alliances,
+      nukeTargetingTeamId,
+      swapPickMode,
+      swapFirstIds,
+      swapSecondIds,
     });
     propsRef.current = {
       alliances,
+      nukeTargetingTeamId,
+      swapPickMode,
+      swapFirstIds,
+      swapSecondIds,
     };
 
     const callbacksRef = useRef({
       onStatsSync,
       onBattleLog,
+      onSwapPickChange,
+      onNukeLaunched,
     });
     callbacksRef.current = {
       onStatsSync,
       onBattleLog,
+      onSwapPickChange,
+      onNukeLaunched,
     };
 
     const pointerStateRef = useRef<{
@@ -187,17 +227,22 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
 
     const syncStatsNow = useCallback(() => {
       const counts: Record<string, number> = {};
+      const nonKingLandCounts: Record<string, number> = {};
       const boatStatus: Record<string, { alive: boolean; passengers: number }> = {};
       let selectedUnits = 0;
       let selectedBoats = 0;
 
       for (const t of teamsRef.current) {
         counts[t.id] = 0;
+        nonKingLandCounts[t.id] = 0;
         boatStatus[t.id] = { alive: false, passengers: 0 };
       }
 
       for (const u of unitsRef.current) {
         counts[u.teamId] = (counts[u.teamId] ?? 0) + 1;
+        if (!u.isKing) {
+          nonKingLandCounts[u.teamId] = (nonKingLandCounts[u.teamId] ?? 0) + 1;
+        }
         if (u.selected) selectedUnits += 1;
       }
 
@@ -267,7 +312,9 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
         boatStatus,
         selectedUnits,
         selectedBoats,
-        topAction
+        topAction,
+        { ...bombsByTeamRef.current },
+        nonKingLandCounts
       );
     }, []);
 
@@ -676,6 +723,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
             selected: false,
             passengers: b.passengers.map((p) => ({ ...p, selected: false })),
           })),
+          bombsByTeam: { ...bombsByTeamRef.current },
         }),
         resetWorld: (world) => {
           teamsRef.current = world.teams.map((t) => ({ ...t }));
@@ -684,6 +732,8 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
             ...b,
             passengers: b.passengers.map((p) => ({ ...p })),
           }));
+          bombsByTeamRef.current = {};
+          activeBombsRef.current = [];
           projectilesRef.current = [];
           particlesRef.current = [];
           floatingTextsRef.current = [];
@@ -933,6 +983,427 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
 
           syncStatsNow();
         },
+        buyBomb: (teamId: string) => {
+          const team = teamsRef.current.find((t) => t.id === teamId);
+          if (!team) return;
+          const nonKingLand = unitsRef.current.filter(
+            (u) => u.teamId === teamId && !u.isKing
+          );
+          if (nonKingLand.length < 10) return;
+
+          const spent = nonKingLand.slice(0, 10);
+          const spentIds = new Set(spent.map((u) => u.id));
+          unitsRef.current = unitsRef.current.filter((u) => !spentIds.has(u.id));
+          bombsByTeamRef.current[teamId] =
+            (bombsByTeamRef.current[teamId] ?? 0) + 1;
+
+          const avgX = spent.reduce((s, u) => s + u.x, 0) / spent.length;
+          const avgY = spent.reduce((s, u) => s + u.y, 0) / spent.length;
+          orderPulsesRef.current.push({
+            x: avgX,
+            y: avgY,
+            alpha: 0.9,
+            radius: 8,
+            color: team.color,
+          });
+          floatingTextsRef.current.push({
+            id: `ft-buybomb-${Date.now()}`,
+            x: avgX,
+            y: avgY - 12,
+            text: '+1 Nuclear Bomb',
+            color: team.color,
+            alpha: 1,
+            vy: -16,
+          });
+
+          soundEngine.playOrder();
+          callbacksRef.current.onBattleLog({
+            id: `buybomb-${Date.now()}-${teamId}`,
+            text: `${team.name} bought 1 nuclear bomb (-10 people)`,
+            color: team.color,
+            timestamp: Date.now(),
+          });
+          syncStatsNow();
+        },
+        exchangePlaces: (
+          teamIdA: string,
+          teamIdB: string,
+          count: number | 'ALL',
+          includeBoats = false
+        ) => {
+          if (teamIdA === teamIdB) return;
+          const teamA = teamsRef.current.find((t) => t.id === teamIdA);
+          const teamB = teamsRef.current.find((t) => t.id === teamIdB);
+          if (!teamA || !teamB) return;
+
+          const mask = waterMaskRef.current;
+          const unitsA = unitsRef.current.filter((u) => u.teamId === teamIdA);
+          const unitsB = unitsRef.current.filter((u) => u.teamId === teamIdB);
+
+          const getCenter = (team: Team, list: ArmyUnit[]) => {
+            const king = list.find((u) => u.isKing);
+            if (king) return { x: king.x, y: king.y };
+            if (list.length > 0) {
+              return {
+                x: list.reduce((s, u) => s + u.x, 0) / list.length,
+                y: list.reduce((s, u) => s + u.y, 0) / list.length,
+              };
+            }
+            return { x: team.homeX, y: team.homeY };
+          };
+
+          const centerA = getCenter(teamA, unitsA);
+          const centerB = getCenter(teamB, unitsB);
+
+          const resetUnitOrder = (u: ArmyUnit, nx: number, ny: number) => {
+            u.x = nx;
+            u.y = ny;
+            u.vx = 0;
+            u.vy = 0;
+            u.targetX = null;
+            u.targetY = null;
+            u.targetBoatId = null;
+            u.attackTargetId = null;
+            u.selected = false;
+            u.hitFlash = 0.9;
+          };
+
+          if (count === 'ALL') {
+            if (unitsA.length === 0 && unitsB.length === 0) return;
+
+            const origPosA = unitsA.map((u) => ({ x: u.x, y: u.y }));
+            const origPosB = unitsB.map((u) => ({ x: u.x, y: u.y }));
+
+            unitsA.forEach((u, idx) => {
+              let dest: { x: number; y: number };
+              if (idx < origPosB.length) {
+                dest = origPosB[idx];
+              } else {
+                const ang = idx * 2.39996;
+                const d = 10 + 7 * Math.sqrt(idx - origPosB.length + 1);
+                const rawX = centerB.x + Math.cos(ang) * d;
+                const rawY = centerB.y + Math.sin(ang) * d;
+                dest =
+                  (mask ? findNearestLand(mask, rawX, rawY, 140) : null) ??
+                  centerB;
+              }
+              resetUnitOrder(u, dest.x, dest.y);
+            });
+
+            unitsB.forEach((u, idx) => {
+              let dest: { x: number; y: number };
+              if (idx < origPosA.length) {
+                dest = origPosA[idx];
+              } else {
+                const ang = idx * 2.39996;
+                const d = 10 + 7 * Math.sqrt(idx - origPosA.length + 1);
+                const rawX = centerA.x + Math.cos(ang) * d;
+                const rawY = centerA.y + Math.sin(ang) * d;
+                dest =
+                  (mask ? findNearestLand(mask, rawX, rawY, 140) : null) ??
+                  centerA;
+              }
+              resetUnitOrder(u, dest.x, dest.y);
+            });
+
+            const prevHomeAX = teamA.homeX;
+            const prevHomeAY = teamA.homeY;
+            teamA.homeX = teamB.homeX;
+            teamA.homeY = teamB.homeY;
+            teamB.homeX = prevHomeAX;
+            teamB.homeY = prevHomeAY;
+
+            if (includeBoats) {
+              const boatA = boatsRef.current.find((b) => b.teamId === teamIdA);
+              const boatB = boatsRef.current.find((b) => b.teamId === teamIdB);
+              if (boatA && boatB) {
+                const bx = boatA.x;
+                const by = boatA.y;
+                boatA.x = boatB.x;
+                boatA.y = boatB.y;
+                boatA.targetX = null;
+                boatA.targetY = null;
+                boatA.disembarkPoint = null;
+                boatA.selected = false;
+
+                boatB.x = bx;
+                boatB.y = by;
+                boatB.targetX = null;
+                boatB.targetY = null;
+                boatB.disembarkPoint = null;
+                boatB.selected = false;
+              } else if (boatA) {
+                const water = mask
+                  ? findNearestWater(mask, teamB.dockX, teamB.dockY, 180)
+                  : null;
+                boatA.x = water?.x ?? teamB.dockX;
+                boatA.y = water?.y ?? teamB.dockY;
+                boatA.targetX = null;
+                boatA.targetY = null;
+                boatA.disembarkPoint = null;
+                boatA.selected = false;
+              } else if (boatB) {
+                const water = mask
+                  ? findNearestWater(mask, teamA.dockX, teamA.dockY, 180)
+                  : null;
+                boatB.x = water?.x ?? teamA.dockX;
+                boatB.y = water?.y ?? teamA.dockY;
+                boatB.targetX = null;
+                boatB.targetY = null;
+                boatB.disembarkPoint = null;
+                boatB.selected = false;
+              }
+
+              const prevDockAX = teamA.dockX;
+              const prevDockAY = teamA.dockY;
+              teamA.dockX = teamB.dockX;
+              teamA.dockY = teamB.dockY;
+              teamB.dockX = prevDockAX;
+              teamB.dockY = prevDockAY;
+            }
+
+            orderPulsesRef.current.push(
+              {
+                x: centerA.x,
+                y: centerA.y,
+                alpha: 1,
+                radius: 10,
+                color: teamB.color,
+              },
+              {
+                x: centerB.x,
+                y: centerB.y,
+                alpha: 1,
+                radius: 10,
+                color: teamA.color,
+              }
+            );
+            floatingTextsRef.current.push(
+              {
+                id: `ft-exA-${Date.now()}`,
+                x: centerB.x,
+                y: centerB.y - 12,
+                text: `⇄ ${teamA.name}`,
+                color: teamA.color,
+                alpha: 1,
+                vy: -16,
+              },
+              {
+                id: `ft-exB-${Date.now()}`,
+                x: centerA.x,
+                y: centerA.y - 12,
+                text: `⇄ ${teamB.name}`,
+                color: teamB.color,
+                alpha: 1,
+                vy: -16,
+              }
+            );
+
+            soundEngine.playOrder();
+            callbacksRef.current.onBattleLog({
+              id: `ex-all-${Date.now()}`,
+              text: `${teamA.name} ⇄ ${teamB.name} swapped all places`,
+              color: teamA.color,
+              timestamp: Date.now(),
+            });
+          } else {
+            const sortForSwap = (list: ArmyUnit[], refCenter: { x: number; y: number }) =>
+              [...list].sort((a, b) => {
+                if (a.selected !== b.selected) return a.selected ? -1 : 1;
+                if (Boolean(a.isKing) !== Boolean(b.isKing)) {
+                  return a.isKing ? 1 : -1;
+                }
+                return (
+                  Math.hypot(a.x - refCenter.x, a.y - refCenter.y) -
+                  Math.hypot(b.x - refCenter.x, b.y - refCenter.y)
+                );
+              });
+
+            const pickA = sortForSwap(unitsA, centerA).slice(0, count);
+            const pickB = sortForSwap(unitsB, centerB).slice(0, count);
+            const swapCount = Math.min(pickA.length, pickB.length);
+            if (swapCount === 0) return;
+
+            for (let i = 0; i < swapCount; i++) {
+              const ua = pickA[i];
+              const ub = pickB[i];
+              const ax = ua.x;
+              const ay = ua.y;
+              resetUnitOrder(ua, ub.x, ub.y);
+              resetUnitOrder(ub, ax, ay);
+
+              orderPulsesRef.current.push(
+                {
+                  x: ua.x,
+                  y: ua.y,
+                  alpha: 0.9,
+                  radius: 5,
+                  color: teamA.color,
+                },
+                {
+                  x: ub.x,
+                  y: ub.y,
+                  alpha: 0.9,
+                  radius: 5,
+                  color: teamB.color,
+                }
+              );
+            }
+
+            floatingTextsRef.current.push(
+              {
+                id: `ft-exA-${Date.now()}`,
+                x: pickA[0].x,
+                y: pickA[0].y - 12,
+                text: `⇄ ${swapCount} Swapped`,
+                color: teamA.color,
+                alpha: 1,
+                vy: -16,
+              },
+              {
+                id: `ft-exB-${Date.now()}`,
+                x: pickB[0].x,
+                y: pickB[0].y - 12,
+                text: `⇄ ${swapCount} Swapped`,
+                color: teamB.color,
+                alpha: 1,
+                vy: -16,
+              }
+            );
+
+            soundEngine.playOrder();
+            callbacksRef.current.onBattleLog({
+              id: `ex-num-${Date.now()}`,
+              text: `${teamA.name} ⇄ ${teamB.name} exchanged ${swapCount} players`,
+              color: teamA.color,
+              timestamp: Date.now(),
+            });
+          }
+
+          syncStatsNow();
+        },
+        swapSelectedUnits: (firstIds: string[], secondIds: string[]) => {
+          const firstSet = new Set(firstIds);
+          const secondSet = new Set(secondIds);
+          const group1 = unitsRef.current.filter((u) => firstSet.has(u.id));
+          const group2 = unitsRef.current.filter(
+            (u) => secondSet.has(u.id) && !firstSet.has(u.id)
+          );
+          if (group1.length === 0 || group2.length === 0) return;
+
+          const mask = waterMaskRef.current;
+          const orig1 = group1.map((u) => ({ x: u.x, y: u.y }));
+          const orig2 = group2.map((u) => ({ x: u.x, y: u.y }));
+          const center1 = {
+            x: orig1.reduce((s, p) => s + p.x, 0) / orig1.length,
+            y: orig1.reduce((s, p) => s + p.y, 0) / orig1.length,
+          };
+          const center2 = {
+            x: orig2.reduce((s, p) => s + p.x, 0) / orig2.length,
+            y: orig2.reduce((s, p) => s + p.y, 0) / orig2.length,
+          };
+
+          const moveUnit = (u: ArmyUnit, nx: number, ny: number) => {
+            u.x = nx;
+            u.y = ny;
+            u.vx = 0;
+            u.vy = 0;
+            u.targetX = null;
+            u.targetY = null;
+            u.targetBoatId = null;
+            u.attackTargetId = null;
+            u.selected = false;
+            u.hitFlash = 0.9;
+          };
+
+          group1.forEach((u, idx) => {
+            let dest: { x: number; y: number };
+            if (idx < orig2.length) {
+              dest = orig2[idx];
+            } else {
+              const ang = idx * 2.39996;
+              const d = 10 + 7 * Math.sqrt(idx - orig2.length + 1);
+              const rawX = center2.x + Math.cos(ang) * d;
+              const rawY = center2.y + Math.sin(ang) * d;
+              dest =
+                (mask ? findNearestLand(mask, rawX, rawY, 140) : null) ??
+                center2;
+            }
+            moveUnit(u, dest.x, dest.y);
+            const c =
+              teamsRef.current.find((t) => t.id === u.teamId)?.color ?? '#2563EB';
+            orderPulsesRef.current.push({
+              x: dest.x,
+              y: dest.y,
+              alpha: 0.9,
+              radius: 5,
+              color: c,
+            });
+          });
+
+          group2.forEach((u, idx) => {
+            let dest: { x: number; y: number };
+            if (idx < orig1.length) {
+              dest = orig1[idx];
+            } else {
+              const ang = idx * 2.39996;
+              const d = 10 + 7 * Math.sqrt(idx - orig1.length + 1);
+              const rawX = center1.x + Math.cos(ang) * d;
+              const rawY = center1.y + Math.sin(ang) * d;
+              dest =
+                (mask ? findNearestLand(mask, rawX, rawY, 140) : null) ??
+                center1;
+            }
+            moveUnit(u, dest.x, dest.y);
+            const c =
+              teamsRef.current.find((t) => t.id === u.teamId)?.color ?? '#EA580C';
+            orderPulsesRef.current.push({
+              x: dest.x,
+              y: dest.y,
+              alpha: 0.9,
+              radius: 5,
+              color: c,
+            });
+          });
+
+          const c1Color =
+            teamsRef.current.find((t) => t.id === group1[0].teamId)?.color ??
+            '#2563EB';
+          const c2Color =
+            teamsRef.current.find((t) => t.id === group2[0].teamId)?.color ??
+            '#EA580C';
+
+          floatingTextsRef.current.push(
+            {
+              id: `ft-sw1-${Date.now()}`,
+              x: center2.x,
+              y: center2.y - 12,
+              text: `⇄ ${group1.length} Swapped`,
+              color: c1Color,
+              alpha: 1,
+              vy: -16,
+            },
+            {
+              id: `ft-sw2-${Date.now()}`,
+              x: center1.x,
+              y: center1.y - 12,
+              text: `⇄ ${group2.length} Swapped`,
+              color: c2Color,
+              alpha: 1,
+              vy: -16,
+            }
+          );
+
+          soundEngine.playOrder();
+          callbacksRef.current.onBattleLog({
+            id: `swap-pick-${Date.now()}`,
+            text: `Swapped ${group1.length} ⇄ ${group2.length} selected players`,
+            color: c1Color,
+            timestamp: Date.now(),
+          });
+
+          syncStatsNow();
+        },
       }),
       [disembarkBoat, fitToScreen, syncStatsNow]
     );
@@ -1040,7 +1511,109 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
 
       if (e.button !== 0) return;
 
+      const nukeTeamId = propsRef.current.nukeTargetingTeamId;
+      if (nukeTeamId) {
+        const available = bombsByTeamRef.current[nukeTeamId] ?? 0;
+        if (available <= 0) {
+          callbacksRef.current.onNukeLaunched?.();
+          return;
+        }
+        bombsByTeamRef.current[nukeTeamId] = available - 1;
+
+        const team = teamsRef.current.find((t) => t.id === nukeTeamId);
+        const teamUnits = unitsRef.current.filter((u) => u.teamId === nukeTeamId);
+        const king = teamUnits.find((u) => u.isKing);
+        let originX = team?.homeX ?? world.x;
+        let originY = team?.homeY ?? world.y;
+        if (king) {
+          originX = king.x;
+          originY = king.y;
+        } else if (teamUnits.length > 0) {
+          originX =
+            teamUnits.reduce((s, u) => s + u.x, 0) / teamUnits.length;
+          originY =
+            teamUnits.reduce((s, u) => s + u.y, 0) / teamUnits.length;
+        }
+
+        const teamColor = team?.color ?? '#DC2626';
+        activeBombsRef.current.push({
+          id: `nuke-${Date.now()}-${Math.random()}`,
+          teamId: nukeTeamId,
+          fromX: originX,
+          fromY: originY,
+          toX: world.x,
+          toY: world.y,
+          x: originX,
+          y: originY,
+          progress: 0,
+          color: teamColor,
+        });
+
+        orderPulsesRef.current.push(
+          {
+            x: originX,
+            y: originY,
+            alpha: 0.9,
+            radius: 6,
+            color: teamColor,
+          },
+          {
+            x: world.x,
+            y: world.y,
+            alpha: 0.95,
+            radius: 10,
+            color: '#DC2626',
+          }
+        );
+
+        soundEngine.playNukeLaunch();
+        callbacksRef.current.onBattleLog({
+          id: `nuke-launch-${Date.now()}`,
+          text: `${team?.name ?? 'Nation'} launched a nuclear bomb!`,
+          color: teamColor,
+          timestamp: Date.now(),
+        });
+        callbacksRef.current.onNukeLaunched?.();
+        syncStatsNow();
+        return;
+      }
+
+      const swapMode = propsRef.current.swapPickMode;
       const hit = findEntityAt(world.x, world.y);
+
+      if (swapMode === 'PICK_FIRST' || swapMode === 'PICK_SECOND') {
+        if (hit && hit.type === 'UNIT') {
+          if (swapMode === 'PICK_FIRST') {
+            const current = propsRef.current.swapFirstIds;
+            const next = current.includes(hit.id)
+              ? current.filter((id) => id !== hit.id)
+              : [...current, hit.id];
+            callbacksRef.current.onSwapPickChange?.('PICK_FIRST', next);
+          } else {
+            if (!propsRef.current.swapFirstIds.includes(hit.id)) {
+              const current = propsRef.current.swapSecondIds;
+              const next = current.includes(hit.id)
+                ? current.filter((id) => id !== hit.id)
+                : [...current, hit.id];
+              callbacksRef.current.onSwapPickChange?.('PICK_SECOND', next);
+            }
+          }
+          soundEngine.playOrder();
+          return;
+        }
+        pointerStateRef.current = {
+          mode: 'MARQUEE',
+          startScreenX: sx,
+          startScreenY: sy,
+          lastWorldX: world.x,
+          lastWorldY: world.y,
+          dragMoved: false,
+          clickedEntity: null,
+          shiftKey: e.shiftKey,
+        };
+        return;
+      }
+
       if (hit) {
         // Special case: if units are already selected and user clicks a friendly/allied boat -> march near that boat
         const hasSelectedUnits = unitsRef.current.some((u) => u.selected);
@@ -1244,6 +1817,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
         }
         syncStatsNow();
       } else if (ps.mode === 'MARQUEE') {
+        const swapMode = propsRef.current.swapPickMode;
         if (ps.dragMoved && marqueeRef.current) {
           const box = marqueeRef.current;
           const minX = Math.min(box.startX, box.endX);
@@ -1251,25 +1825,50 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           const minY = Math.min(box.startY, box.endY);
           const maxY = Math.max(box.startY, box.endY);
 
-          for (const u of unitsRef.current) {
-            const inside = u.x >= minX && u.x <= maxX && u.y >= minY && u.y <= maxY;
-            if (ps.shiftKey) {
-              if (inside) u.selected = true;
+          if (swapMode === 'PICK_FIRST' || swapMode === 'PICK_SECOND') {
+            const insideIds = unitsRef.current
+              .filter(
+                (u) => u.x >= minX && u.x <= maxX && u.y >= minY && u.y <= maxY
+              )
+              .map((u) => u.id);
+
+            if (swapMode === 'PICK_FIRST') {
+              const merged = Array.from(
+                new Set([...propsRef.current.swapFirstIds, ...insideIds])
+              );
+              callbacksRef.current.onSwapPickChange?.('PICK_FIRST', merged);
             } else {
-              u.selected = inside;
+              const firstSet = new Set(propsRef.current.swapFirstIds);
+              const eligible = insideIds.filter((id) => !firstSet.has(id));
+              const merged = Array.from(
+                new Set([...propsRef.current.swapSecondIds, ...eligible])
+              );
+              callbacksRef.current.onSwapPickChange?.('PICK_SECOND', merged);
             }
-          }
-          for (const b of boatsRef.current) {
-            const inside = b.x >= minX && b.x <= maxX && b.y >= minY && b.y <= maxY;
-            if (ps.shiftKey) {
-              if (inside) b.selected = true;
-            } else {
-              b.selected = inside;
+            marqueeRef.current = null;
+          } else {
+            for (const u of unitsRef.current) {
+              const inside =
+                u.x >= minX && u.x <= maxX && u.y >= minY && u.y <= maxY;
+              if (ps.shiftKey) {
+                if (inside) u.selected = true;
+              } else {
+                u.selected = inside;
+              }
             }
+            for (const b of boatsRef.current) {
+              const inside =
+                b.x >= minX && b.x <= maxX && b.y >= minY && b.y <= maxY;
+              if (ps.shiftKey) {
+                if (inside) b.selected = true;
+              } else {
+                b.selected = inside;
+              }
+            }
+            marqueeRef.current = null;
+            syncStatsNow();
           }
-          marqueeRef.current = null;
-          syncStatsNow();
-        } else {
+        } else if (swapMode === 'IDLE') {
           const anySelected =
             unitsRef.current.some((u) => u.selected) ||
             boatsRef.current.some((b) => b.selected);
@@ -1724,6 +2323,136 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           boatsRef.current = boats.filter((b) => !deadBoatIds.has(b.id));
         }
 
+        // 6. Advance & detonate flying nuclear bombs
+        if (activeBombsRef.current.length > 0) {
+          const stillFlying: NuclearBomb[] = [];
+          const nukeDestroyedIds = new Set<string>();
+
+          for (const bomb of activeBombsRef.current) {
+            bomb.progress += dt * 1.35;
+            const t = Math.min(1, bomb.progress);
+            bomb.x = bomb.fromX + (bomb.toX - bomb.fromX) * t;
+            bomb.y = bomb.fromY + (bomb.toY - bomb.fromY) * t;
+
+            if (bomb.progress >= 1) {
+              const blastRadius = 135;
+              const destroyCap = 6 + Math.floor(Math.random() * 5); // 6 to 10 people
+              const candidates = unitsRef.current
+                .filter(
+                  (u) =>
+                    !nukeDestroyedIds.has(u.id) &&
+                    u.teamId !== bomb.teamId &&
+                    !areAllied(bomb.teamId, u.teamId) &&
+                    Math.hypot(u.x - bomb.toX, u.y - bomb.toY) <= blastRadius
+                )
+                .sort((a, b) => {
+                  if (Boolean(a.isKing) !== Boolean(b.isKing)) {
+                    return a.isKing ? 1 : -1;
+                  }
+                  return (
+                    Math.hypot(a.x - bomb.toX, a.y - bomb.toY) -
+                    Math.hypot(b.x - bomb.toX, b.y - bomb.toY)
+                  );
+                });
+
+              const destroyed = candidates.slice(0, destroyCap);
+              const attackerTeam = teamMap.get(bomb.teamId);
+
+              for (const victim of destroyed) {
+                nukeDestroyedIds.add(victim.id);
+                if (attackerTeam) attackerTeam.kills += 1;
+                const victimTeam = teamMap.get(victim.teamId);
+                if (victimTeam) victimTeam.losses += 1;
+
+                for (let k = 0; k < 6; k++) {
+                  const ang = (Math.PI * 2 * k) / 6;
+                  const spd = 30 + Math.random() * 55;
+                  particlesRef.current.push({
+                    id: `nvictim-${now}-${Math.random()}`,
+                    x: victim.x,
+                    y: victim.y,
+                    vx: Math.cos(ang) * spd,
+                    vy: Math.sin(ang) * spd,
+                    radius: 2.2,
+                    color: victimTeam?.color ?? '#DC2626',
+                    alpha: 1,
+                    decay: 1.8,
+                  });
+                }
+              }
+
+              // Blast shockwave rings & fiery explosion particles
+              orderPulsesRef.current.push(
+                {
+                  x: bomb.toX,
+                  y: bomb.toY,
+                  alpha: 1,
+                  radius: 12,
+                  color: '#DC2626',
+                },
+                {
+                  x: bomb.toX,
+                  y: bomb.toY,
+                  alpha: 0.9,
+                  radius: 24,
+                  color: '#F97316',
+                }
+              );
+
+              const blastColors = ['#DC2626', '#F97316', '#FACC15', '#1E293B'];
+              for (let k = 0; k < 28; k++) {
+                const ang = (Math.PI * 2 * k) / 28 + Math.random() * 0.2;
+                const spd = 35 + Math.random() * 110;
+                particlesRef.current.push({
+                  id: `nblast-${now}-${Math.random()}`,
+                  x: bomb.toX,
+                  y: bomb.toY,
+                  vx: Math.cos(ang) * spd,
+                  vy: Math.sin(ang) * spd,
+                  radius: 2.2 + Math.random() * 2.5,
+                  color: blastColors[k % blastColors.length],
+                  alpha: 1,
+                  decay: 1.15 + Math.random() * 0.5,
+                });
+              }
+
+              floatingTextsRef.current.push({
+                id: `ft-nuke-${now}-${Math.random()}`,
+                x: bomb.toX,
+                y: bomb.toY - 14,
+                text:
+                  destroyed.length > 0
+                    ? `☢ -${destroyed.length} Destroyed!`
+                    : '☢ Nuke Blast!',
+                color: '#DC2626',
+                alpha: 1,
+                vy: -16,
+              });
+
+              soundEngine.playNukeBlast();
+              callbacksRef.current.onBattleLog({
+                id: `nblast-log-${Date.now()}-${Math.random()}`,
+                text:
+                  destroyed.length > 0
+                    ? `${attackerTeam?.name ?? 'Nation'} nuke destroyed ${destroyed.length} enemy people!`
+                    : `${attackerTeam?.name ?? 'Nation'} nuke detonated (0 enemies nearby)`,
+                color: bomb.color,
+                timestamp: Date.now(),
+              });
+              statsDirty = true;
+            } else {
+              stillFlying.push(bomb);
+            }
+          }
+
+          if (nukeDestroyedIds.size > 0) {
+            unitsRef.current = unitsRef.current.filter(
+              (u) => !nukeDestroyedIds.has(u.id)
+            );
+          }
+          activeBombsRef.current = stillFlying;
+        }
+
         // Particles & Floating Texts & Pulses
         particlesRef.current = particlesRef.current.filter((pt) => {
           pt.x += pt.vx * dt;
@@ -1898,14 +2627,34 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
             }
 
             // Render Small Army Circles
+            const swapFirstSet = new Set(propsRef.current.swapFirstIds);
+            const swapSecondSet = new Set(propsRef.current.swapSecondIds);
             for (const u of unitsRef.current) {
               const team = teamMap.get(u.teamId);
               const color = team?.color ?? '#475569';
               const isHovered =
                 hoverTargetRef.current?.type === 'UNIT' &&
                 hoverTargetRef.current.id === u.id;
+              const isSwapFirst = swapFirstSet.has(u.id);
+              const isSwapSecond = swapSecondSet.has(u.id);
 
-              if (u.selected) {
+              if (isSwapFirst || isSwapSecond) {
+                ctx.beginPath();
+                ctx.arc(u.x, u.y, u.radius + 4, 0, Math.PI * 2);
+                ctx.strokeStyle = isSwapFirst ? '#2563EB' : '#EA580C';
+                ctx.lineWidth = 2.2;
+                ctx.stroke();
+
+                ctx.fillStyle = isSwapFirst ? '#2563EB' : '#EA580C';
+                ctx.beginPath();
+                ctx.arc(u.x + 6, u.y - 6, 4.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#FFFFFF';
+                ctx.font = '700 6.5px "JetBrains Mono", monospace';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(isSwapFirst ? '1' : '2', u.x + 6, u.y - 5.8);
+              } else if (u.selected) {
                 ctx.beginPath();
                 ctx.arc(u.x, u.y, u.radius + 3.2, 0, Math.PI * 2);
                 ctx.strokeStyle = '#0F172A';
@@ -1969,6 +2718,84 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
               ctx.stroke();
             }
 
+            // Flying Nuclear Bombs
+            for (const bomb of activeBombsRef.current) {
+              const t = Math.min(1, bomb.progress);
+              const arcHeight = Math.sin(t * Math.PI) * 80;
+              const bx = bomb.x;
+              const by = bomb.y - arcHeight;
+
+              // Target reticle on ground
+              ctx.save();
+              ctx.beginPath();
+              ctx.setLineDash([4, 3]);
+              ctx.arc(bomb.toX, bomb.toY, 22, 0, Math.PI * 2);
+              ctx.strokeStyle = 'rgba(220, 38, 38, 0.75)';
+              ctx.lineWidth = 1.6;
+              ctx.stroke();
+              ctx.restore();
+
+              ctx.beginPath();
+              ctx.moveTo(bomb.toX - 8, bomb.toY);
+              ctx.lineTo(bomb.toX + 8, bomb.toY);
+              ctx.moveTo(bomb.toX, bomb.toY - 8);
+              ctx.lineTo(bomb.toX, bomb.toY + 8);
+              ctx.strokeStyle = '#DC2626';
+              ctx.lineWidth = 1.4;
+              ctx.stroke();
+
+              // Flight path shadow line
+              ctx.save();
+              ctx.beginPath();
+              ctx.setLineDash([5, 4]);
+              ctx.moveTo(bomb.fromX, bomb.fromY);
+              ctx.lineTo(bomb.toX, bomb.toY);
+              ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+              ctx.restore();
+
+              // Ground shadow beneath bomb
+              ctx.beginPath();
+              ctx.ellipse(bomb.x, bomb.y, 6, 3, 0, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+              ctx.fill();
+
+              // Flame & warhead
+              const angle = Math.atan2(
+                bomb.toY - bomb.fromY - Math.cos(t * Math.PI) * 80 * 0.6,
+                bomb.toX - bomb.fromX
+              );
+              ctx.save();
+              ctx.translate(bx, by);
+              ctx.rotate(angle);
+
+              // Exhaust flame
+              ctx.beginPath();
+              ctx.moveTo(-7, -3);
+              ctx.lineTo(-16 - Math.random() * 5, 0);
+              ctx.lineTo(-7, 3);
+              ctx.closePath();
+              ctx.fillStyle = '#F97316';
+              ctx.fill();
+
+              // Warhead body
+              ctx.beginPath();
+              ctx.ellipse(0, 0, 8, 4.2, 0, 0, Math.PI * 2);
+              ctx.fillStyle = '#0F172A';
+              ctx.fill();
+              ctx.lineWidth = 1.4;
+              ctx.strokeStyle = bomb.color;
+              ctx.stroke();
+
+              // Glowing tip
+              ctx.beginPath();
+              ctx.arc(5, 0, 2.2, 0, Math.PI * 2);
+              ctx.fillStyle = '#FACC15';
+              ctx.fill();
+              ctx.restore();
+            }
+
             // Particles
             for (const pt of particlesRef.current) {
               ctx.save();
@@ -2030,7 +2857,11 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           onWheel={handleWheel}
           onContextMenu={(e) => e.preventDefault()}
           className={`block h-full w-full touch-none ${
-            isPanningCursor ? 'cursor-grabbing' : 'cursor-default'
+            isPanningCursor
+              ? 'cursor-grabbing'
+              : nukeTargetingTeamId
+              ? 'cursor-crosshair'
+              : 'cursor-default'
           }`}
           aria-label="World map simulator canvas"
         />

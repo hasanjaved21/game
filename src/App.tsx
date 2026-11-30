@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
+  ArrowLeftRight,
   ArrowUpFromLine,
+  Bomb,
   Plus,
   Volume2,
   VolumeX,
@@ -12,12 +14,13 @@ import {
   TopBoatAction,
 } from './components/BattleCanvas';
 import { BattleWheel } from './components/BattleWheel';
-import { TeamRoster } from './components/TeamRoster';
+import { SwapPhase, TeamRoster } from './components/TeamRoster';
 import { createInitialWorld } from './data/presets';
 import {
   BattleLogEntry,
   SpinPairResult,
   Team,
+  Union,
   WheelEntry,
 } from './types/game';
 import { soundEngine } from './utils/audio';
@@ -56,7 +59,9 @@ export default function App() {
         teams: saved.teams,
         units: saved.units,
         boats: saved.boats,
+        bombsByTeam: saved.bombsByTeam ?? {},
         alliances: saved.alliances,
+        unions: saved.unions ?? [],
         popWinner: saved.popWinner,
         attachedEntry: saved.attachedEntry,
         secondEntry: saved.secondEntry,
@@ -68,7 +73,9 @@ export default function App() {
       teams: fresh.teams,
       units: fresh.units,
       boats: fresh.boats,
+      bombsByTeam: {} as Record<string, number>,
       alliances: {} as Record<string, string[]>,
+      unions: [] as Union[],
       popWinner: null as WheelEntry | null,
       attachedEntry: null as WheelEntry | null,
       secondEntry: null as WheelEntry | null,
@@ -103,11 +110,29 @@ export default function App() {
   const [selectedUnitCount, setSelectedUnitCount] = useState(0);
   const [selectedBoatCount, setSelectedBoatCount] = useState(0);
   const [topBoatAction, setTopBoatAction] = useState<TopBoatAction | null>(null);
+  const [bombCounts, setBombCounts] = useState<Record<string, number>>(
+    initialStartup.bombsByTeam
+  );
+  const [nonKingLandCounts, setNonKingLandCounts] = useState<
+    Record<string, number>
+  >(() => {
+    const map: Record<string, number> = {};
+    for (const u of initialStartup.units) {
+      if (!u.isKing) {
+        map[u.teamId] = (map[u.teamId] ?? 0) + 1;
+      }
+    }
+    return map;
+  });
+  const [nukeTargetingTeamId, setNukeTargetingTeamId] = useState<string | null>(
+    null
+  );
 
   // Symmetric alliances map: teamId -> array of allied teamIds
   const [alliances, setAlliances] = useState<Record<string, string[]>>(
     initialStartup.alliances
   );
+  const [unions, setUnions] = useState<Union[]>(initialStartup.unions);
 
   // Spinner state
   const [popWinner, setPopWinner] = useState<WheelEntry | null>(
@@ -126,11 +151,15 @@ export default function App() {
   const [isMuted, setIsMuted] = useState(false);
   const [newTeamName, setNewTeamName] = useState('');
   const [newTeamColor, setNewTeamColor] = useState(CUSTOM_COLOR_PRESETS[0]);
+  const [swapPhase, setSwapPhase] = useState<SwapPhase>('IDLE');
+  const [swapFirstIds, setSwapFirstIds] = useState<string[]>([]);
+  const [swapSecondIds, setSwapSecondIds] = useState<string[]>([]);
 
   const canvasHandleRef = useRef<BattleCanvasHandle | null>(null);
   const latestMetaRef = useRef({
     teams,
     alliances,
+    unions,
     popWinner,
     attachedEntry,
     secondEntry,
@@ -139,6 +168,7 @@ export default function App() {
   latestMetaRef.current = {
     teams,
     alliances,
+    unions,
     popWinner,
     attachedEntry,
     secondEntry,
@@ -159,7 +189,9 @@ export default function App() {
       teams: mergedTeams,
       units: snap.units,
       boats: snap.boats,
+      bombsByTeam: snap.bombsByTeam,
       alliances: meta.alliances,
+      unions: meta.unions,
       popWinner: meta.popWinner,
       attachedEntry: meta.attachedEntry,
       secondEntry: meta.secondEntry,
@@ -172,6 +204,8 @@ export default function App() {
   }, [
     teams,
     alliances,
+    unions,
+    bombCounts,
     popWinner,
     attachedEntry,
     secondEntry,
@@ -201,11 +235,17 @@ export default function App() {
     const fresh = createInitialWorld();
     setTeams(fresh.teams);
     setAlliances({});
+    setUnions([]);
+    setBombCounts({});
+    setNukeTargetingTeamId(null);
     setPopWinner(null);
     setAttachedEntry(null);
     setSecondEntry(null);
     setSpinHistory([]);
     setBattleLog([]);
+    setSwapPhase('IDLE');
+    setSwapFirstIds([]);
+    setSwapSecondIds([]);
     canvasHandleRef.current?.resetWorld(fresh);
   }, []);
 
@@ -215,12 +255,16 @@ export default function App() {
       boats: Record<string, { alive: boolean; passengers: number }>,
       selUnits: number,
       selBoats: number,
-      nextTopAction: TopBoatAction | null
+      nextTopAction: TopBoatAction | null,
+      nextBombs: Record<string, number>,
+      nextNonKingLand: Record<string, number>
     ) => {
       setUnitCounts(counts);
       setBoatStatus(boats);
       setSelectedUnitCount(selUnits);
       setSelectedBoatCount(selBoats);
+      setBombCounts(nextBombs);
+      setNonKingLandCounts(nextNonKingLand);
       setTopBoatAction((prev) => {
         if (!prev && !nextTopAction) return prev;
         if (
@@ -324,6 +368,130 @@ export default function App() {
     setSecondEntry(null);
   };
 
+  const handleCreateUnion = (
+    name: string,
+    color: string,
+    memberTeamIds: string[]
+  ) => {
+    const uniqueIds = Array.from(new Set(memberTeamIds));
+    const newUnion: Union = {
+      id: `union-${Date.now()}`,
+      name,
+      color,
+      memberTeamIds: uniqueIds,
+    };
+
+    setUnions((prev) => [
+      ...prev.map((u) => ({
+        ...u,
+        memberTeamIds: u.memberTeamIds.filter((id) => !uniqueIds.includes(id)),
+      })),
+      newUnion,
+    ]);
+
+    handleBattleLog({
+      id: `union-create-${Date.now()}`,
+      text: `${name} union formed (${uniqueIds.length} countries)`,
+      color,
+      timestamp: Date.now(),
+    });
+  };
+
+  const handleToggleUnionMember = (unionId: string, teamId: string) => {
+    setUnions((prev) =>
+      prev.map((u) => {
+        if (u.id === unionId) {
+          const exists = u.memberTeamIds.includes(teamId);
+          return {
+            ...u,
+            memberTeamIds: exists
+              ? u.memberTeamIds.filter((id) => id !== teamId)
+              : [...u.memberTeamIds, teamId],
+          };
+        }
+        return {
+          ...u,
+          memberTeamIds: u.memberTeamIds.filter((id) => id !== teamId),
+        };
+      })
+    );
+  };
+
+  const handleDeleteUnion = (unionId: string) => {
+    setUnions((prev) => prev.filter((u) => u.id !== unionId));
+  };
+
+  const handleTransferFirstSpin = (targetTeam: Team) => {
+    const transferredEntry: WheelEntry = {
+      id: targetTeam.id,
+      name: targetTeam.name,
+      color: targetTeam.color,
+      teamId: targetTeam.id,
+    };
+    const prevName = attachedEntry?.name;
+
+    setAttachedEntry(transferredEntry);
+    setSecondEntry(null);
+
+    soundEngine.playAttachChime();
+    handleBattleLog({
+      id: `transfer-${Date.now()}`,
+      text: `${prevName ?? 'Union'} transferred 1st spin turn to ${targetTeam.name}`,
+      color: targetTeam.color,
+      timestamp: Date.now(),
+    });
+  };
+
+  const handleStartSwap = () => {
+    setNukeTargetingTeamId(null);
+    canvasHandleRef.current?.clearSelection();
+    setSwapFirstIds([]);
+    setSwapSecondIds([]);
+    setSwapPhase('PICK_FIRST');
+  };
+
+  const handleStartNukeLaunch = (teamId: string) => {
+    if ((bombCounts[teamId] ?? 0) <= 0) return;
+    setSwapPhase('IDLE');
+    setSwapFirstIds([]);
+    setSwapSecondIds([]);
+    setNukeTargetingTeamId(teamId);
+  };
+
+  const handleSwapPickChange = useCallback(
+    (step: 'PICK_FIRST' | 'PICK_SECOND', nextIds: string[]) => {
+      if (step === 'PICK_FIRST') {
+        setSwapFirstIds(nextIds);
+      } else {
+        setSwapSecondIds(nextIds);
+      }
+    },
+    []
+  );
+
+  const handleProceedSwapSecond = () => {
+    if (swapFirstIds.length === 0) return;
+    setSwapPhase('PICK_SECOND');
+  };
+
+  const handleBackSwapFirst = () => {
+    setSwapPhase('PICK_FIRST');
+  };
+
+  const handleConfirmSwap = () => {
+    if (swapFirstIds.length === 0 || swapSecondIds.length === 0) return;
+    canvasHandleRef.current?.swapSelectedUnits(swapFirstIds, swapSecondIds);
+    setSwapPhase('IDLE');
+    setSwapFirstIds([]);
+    setSwapSecondIds([]);
+  };
+
+  const handleCancelSwap = () => {
+    setSwapPhase('IDLE');
+    setSwapFirstIds([]);
+    setSwapSecondIds([]);
+  };
+
   const handleRenameTeam = (teamId: string, newName: string) => {
     setTeams((prev) =>
       prev.map((t) => (t.id === teamId ? { ...t, name: newName } : t))
@@ -385,13 +553,102 @@ export default function App() {
           teams={teams}
           initialUnits={initialStartup.units}
           initialBoats={initialStartup.boats}
+          initialBombs={initialStartup.bombsByTeam}
           alliances={alliances}
+          nukeTargetingTeamId={nukeTargetingTeamId}
+          onNukeLaunched={() => setNukeTargetingTeamId(null)}
+          swapPickMode={swapPhase}
+          swapFirstIds={swapFirstIds}
+          swapSecondIds={swapSecondIds}
+          onSwapPickChange={handleSwapPickChange}
           onStatsSync={handleStatsSync}
           onBattleLog={handleBattleLog}
         />
 
+        {/* Top-of-map Nuclear Bomb Targeting Banner */}
+        {nukeTargetingTeamId && (() => {
+          const targetingTeam = teams.find((t) => t.id === nukeTargetingTeamId);
+          return (
+            <div className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2">
+              <div
+                className="pointer-events-auto flex items-center gap-2 rounded-lg border-2 bg-white/95 px-3 py-1.5 shadow-md backdrop-blur-xs"
+                style={{ borderColor: targetingTeam?.color ?? '#DC2626' }}
+              >
+                <Bomb className="h-3.5 w-3.5 shrink-0 text-red-600" />
+                <span className="text-xs font-semibold text-slate-900 whitespace-nowrap">
+                  Click target on map to drop{' '}
+                  <span className="font-bold">
+                    {targetingTeam?.name ?? 'Nation'}
+                  </span>{' '}
+                  nuclear bomb
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNukeTargetingTeamId(null)}
+                  className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Top-of-map Interactive Swap Step Bar */}
+        {!nukeTargetingTeamId && swapPhase !== 'IDLE' && (
+          <div className="pointer-events-none absolute top-3 left-1/2 z-30 -translate-x-1/2">
+            <div className="pointer-events-auto flex items-center gap-2 rounded-lg border-2 border-slate-900 bg-white/95 px-3 py-1.5 shadow-md backdrop-blur-xs">
+              <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-slate-900" />
+              <span className="text-xs font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                {swapPhase === 'PICK_FIRST'
+                  ? `Click 1st team members to swap (${swapFirstIds.length} picked)`
+                  : `Click 2nd team members to swap (${swapFirstIds.length} ⇄ ${swapSecondIds.length})`}
+              </span>
+
+              {swapPhase === 'PICK_FIRST' ? (
+                <button
+                  type="button"
+                  disabled={swapFirstIds.length === 0}
+                  onClick={handleProceedSwapSecond}
+                  className="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
+                >
+                  Select Second
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={swapSecondIds.length === 0}
+                    onClick={handleConfirmSwap}
+                    className="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
+                  >
+                    OK to Swap
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBackSwapFirst}
+                    className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    Back
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCancelSwap}
+                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Top-of-map Load / Unload bar styled with selected boat or person color */}
-        {topBoatAction &&
+        {!nukeTargetingTeamId &&
+          swapPhase === 'IDLE' &&
+          topBoatAction &&
           (topBoatAction.canLoad || topBoatAction.canUnload) && (
             <div className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2">
               <div
@@ -507,6 +764,7 @@ export default function App() {
         <BattleWheel
           teams={teams}
           unitCounts={unitCounts}
+          unions={unions}
           attachedEntry={attachedEntry}
           secondEntry={secondEntry}
           popWinner={popWinner}
@@ -515,22 +773,41 @@ export default function App() {
           onFirstSpinLanded={handleFirstSpinLanded}
           onSecondSpinLanded={handleSecondSpinLanded}
           onClearPair={handleClearPair}
+          onTransferFirstSpin={handleTransferFirstSpin}
         />
 
         <TeamRoster
           teams={teams}
           unitCounts={unitCounts}
+          nonKingLandCounts={nonKingLandCounts}
+          bombCounts={bombCounts}
+          nukeTargetingTeamId={nukeTargetingTeamId}
           boatStatus={boatStatus}
           alliances={alliances}
+          unions={unions}
+          swapPhase={swapPhase}
+          swapFirstCount={swapFirstIds.length}
+          swapSecondCount={swapSecondIds.length}
           onSelectTeamUnits={(id) =>
             canvasHandleRef.current?.selectTeamUnits(id)
           }
           onSelectOrBuyBoat={(id) =>
             canvasHandleRef.current?.selectOrLaunchBoat(id)
           }
+          onBuyBomb={(id) => canvasHandleRef.current?.buyBomb(id)}
+          onStartNukeLaunch={handleStartNukeLaunch}
+          onCancelNukeLaunch={() => setNukeTargetingTeamId(null)}
           onToggleAlliance={handleToggleAlliance}
           onRenameTeam={handleRenameTeam}
           onResetSave={handleResetSave}
+          onCreateUnion={handleCreateUnion}
+          onToggleUnionMember={handleToggleUnionMember}
+          onDeleteUnion={handleDeleteUnion}
+          onStartSwap={handleStartSwap}
+          onProceedSwapSecond={handleProceedSwapSecond}
+          onBackSwapFirst={handleBackSwapFirst}
+          onConfirmSwap={handleConfirmSwap}
+          onCancelSwap={handleCancelSwap}
         />
 
         {battleLog.length > 0 && (

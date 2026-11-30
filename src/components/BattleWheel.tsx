@@ -1,7 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link2, Lock, RefreshCw, Trash2, Unlock, Users } from 'lucide-react';
+import {
+  ArrowRightLeft,
+  Link2,
+  Lock,
+  RefreshCw,
+  Trash2,
+  Unlock,
+  Users,
+} from 'lucide-react';
 import { TEAM_COLOR_PALETTE } from '../data/presets';
-import { SpinPairResult, Team, WheelEntry } from '../types/game';
+import { SpinPairResult, Team, Union, WheelEntry } from '../types/game';
 import { soundEngine } from '../utils/audio';
 
 type SpinnerMode = 'POP_5' | 'PAIR_2SPIN';
@@ -9,6 +17,7 @@ type SpinnerMode = 'POP_5' | 'PAIR_2SPIN';
 interface BattleWheelProps {
   teams: Team[];
   unitCounts: Record<string, number>;
+  unions: Union[];
   attachedEntry: WheelEntry | null;
   secondEntry: WheelEntry | null;
   popWinner: WheelEntry | null;
@@ -17,10 +26,12 @@ interface BattleWheelProps {
   onFirstSpinLanded: (entry: WheelEntry) => void;
   onSecondSpinLanded: (entry: WheelEntry) => void;
   onClearPair: () => void;
+  onTransferFirstSpin: (targetTeam: Team) => void;
 }
 
 function getContrastText(hex: string): string {
   const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#FFFFFF';
   const r = parseInt(clean.substring(0, 2), 16);
   const g = parseInt(clean.substring(2, 4), 16);
   const b = parseInt(clean.substring(4, 6), 16);
@@ -31,6 +42,7 @@ function getContrastText(hex: string): string {
 export const BattleWheel: React.FC<BattleWheelProps> = ({
   teams,
   unitCounts,
+  unions,
   attachedEntry,
   secondEntry,
   popWinner,
@@ -39,6 +51,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
   onFirstSpinLanded,
   onSecondSpinLanded,
   onClearPair,
+  onTransferFirstSpin,
 }) => {
   const [spinnerMode, setSpinnerMode] = useState<SpinnerMode>('POP_5');
   const [syncWithTeams, setSyncWithTeams] = useState(true);
@@ -53,6 +66,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
   const [newColor, setNewColor] = useState(TEAM_COLOR_PALETTE[0].color);
   const [keepAttachedLocked, setKeepAttachedLocked] = useState(false);
   const [excludeAttachedOnSecond, setExcludeAttachedOnSecond] = useState(true);
+  const [excludeUnionOnSecond, setExcludeUnionOnSecond] = useState(false);
   const [isSpinning, setIsSpinning] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
 
@@ -78,15 +92,53 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
   const activeWheelEntries = useMemo(() => {
     if (
       spinnerMode === 'PAIR_2SPIN' &&
-      excludeAttachedOnSecond &&
       attachedEntry &&
       !secondEntry &&
       baseEntries.length > 1
     ) {
-      return baseEntries.filter((e) => e.id !== attachedEntry.id);
+      let filtered = baseEntries;
+      if (excludeAttachedOnSecond) {
+        filtered = filtered.filter((e) => e.id !== attachedEntry.id);
+      }
+      if (excludeUnionOnSecond && attachedEntry.teamId) {
+        const union = unions.find((u) =>
+          u.memberTeamIds.includes(attachedEntry.teamId!)
+        );
+        if (union) {
+          filtered = filtered.filter(
+            (e) => !e.teamId || !union.memberTeamIds.includes(e.teamId)
+          );
+        }
+      }
+      return filtered.length > 0 ? filtered : baseEntries;
     }
     return baseEntries;
-  }, [spinnerMode, baseEntries, excludeAttachedOnSecond, attachedEntry, secondEntry]);
+  }, [
+    spinnerMode,
+    baseEntries,
+    excludeAttachedOnSecond,
+    excludeUnionOnSecond,
+    attachedEntry,
+    secondEntry,
+    unions,
+  ]);
+
+  const activeUnionForFirst = useMemo(() => {
+    if (!attachedEntry?.teamId) return null;
+    return (
+      unions.find((u) => u.memberTeamIds.includes(attachedEntry.teamId!)) ??
+      null
+    );
+  }, [attachedEntry, unions]);
+
+  const transferableUnionMembers = useMemo(() => {
+    if (!activeUnionForFirst || !attachedEntry?.teamId) return [];
+    return teams.filter(
+      (t) =>
+        activeUnionForFirst.memberTeamIds.includes(t.id) &&
+        t.id !== attachedEntry.teamId
+    );
+  }, [activeUnionForFirst, attachedEntry, teams]);
 
   const drawWheel = (angle: number, kick: number) => {
     const canvas = canvasRef.current;
@@ -95,7 +147,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
     if (!ctx) return;
 
     const dpr = window.devicePixelRatio || 1;
-    const size = 236;
+    const size = 232;
     if (canvas.width !== size * dpr || canvas.height !== size * dpr) {
       canvas.width = size * dpr;
       canvas.height = size * dpr;
@@ -107,7 +159,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
 
     const cx = size / 2;
     const cy = size / 2 + 5;
-    const radius = 100;
+    const radius = 98;
 
     ctx.beginPath();
     ctx.arc(cx, cy, radius + 4, 0, Math.PI * 2);
@@ -158,7 +210,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = getContrastText(entry.color);
-      const fontSize = count > 8 ? 9.5 : count > 5 ? 11 : 12;
+      const fontSize = count > 10 ? 8.5 : count > 8 ? 9.5 : count > 5 ? 11 : 12;
       ctx.font = `700 ${fontSize}px "Outfit", sans-serif`;
       const maxChars = count > 8 ? 10 : 12;
       const label =
@@ -183,7 +235,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
     }
 
     ctx.beginPath();
-    ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 17, 0, Math.PI * 2);
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
     ctx.lineWidth = 3;
@@ -232,6 +284,22 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
     return Math.floor(rel / slice) % count;
   };
 
+  const getSecondSpinFilteredEntries = (first: WheelEntry): WheelEntry[] => {
+    let filtered = baseEntries;
+    if (excludeAttachedOnSecond && baseEntries.length > 1) {
+      filtered = filtered.filter((e) => e.id !== first.id);
+    }
+    if (excludeUnionOnSecond && first.teamId) {
+      const union = unions.find((u) => u.memberTeamIds.includes(first.teamId!));
+      if (union) {
+        filtered = filtered.filter(
+          (e) => !e.teamId || !union.memberTeamIds.includes(e.teamId)
+        );
+      }
+    }
+    return filtered.length > 0 ? filtered : baseEntries;
+  };
+
   const handleSpin = (mode?: 'AUTO' | 'RESPIN_SECOND') => {
     if (isSpinning || activeWheelEntries.length === 0) return;
 
@@ -244,19 +312,13 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
     } else {
       if (mode === 'RESPIN_SECOND' && attachedEntry) {
         spinStep = 2;
-        entriesForSpin =
-          excludeAttachedOnSecond && baseEntries.length > 1
-            ? baseEntries.filter((e) => e.id !== attachedEntry.id)
-            : baseEntries;
+        entriesForSpin = getSecondSpinFilteredEntries(attachedEntry);
       } else if (attachedEntry && !secondEntry) {
         spinStep = 2;
         entriesForSpin = activeWheelEntries;
       } else if (attachedEntry && secondEntry && keepAttachedLocked) {
         spinStep = 2;
-        entriesForSpin =
-          excludeAttachedOnSecond && baseEntries.length > 1
-            ? baseEntries.filter((e) => e.id !== attachedEntry.id)
-            : baseEntries;
+        entriesForSpin = getSecondSpinFilteredEntries(attachedEntry);
       } else {
         if (attachedEntry && secondEntry && !keepAttachedLocked) {
           onClearPair();
@@ -284,7 +346,10 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
       const currentAngle = startAngle + totalDelta * eased;
       rotationRef.current = currentAngle;
 
-      const currentIndex = getIndexAtTopPointer(currentAngle, entriesForSpin.length);
+      const currentIndex = getIndexAtTopPointer(
+        currentAngle,
+        entriesForSpin.length
+      );
       if (currentIndex !== lastIndex) {
         lastIndex = currentIndex;
         pointerKickRef.current = -0.32;
@@ -302,7 +367,10 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
         drawWheel(currentAngle, 0);
         setIsSpinning(false);
 
-        const winnerIndex = getIndexAtTopPointer(currentAngle, entriesForSpin.length);
+        const winnerIndex = getIndexAtTopPointer(
+          currentAngle,
+          entriesForSpin.length
+        );
         const winner = entriesForSpin[winnerIndex];
         if (winner) {
           if (spinStep === 'POP5') {
@@ -346,6 +414,12 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
     ((Boolean(attachedEntry) && !secondEntry) ||
       (Boolean(attachedEntry) && Boolean(secondEntry) && keepAttachedLocked));
 
+  const showUnionTransfer =
+    spinnerMode === 'PAIR_2SPIN' &&
+    Boolean(attachedEntry) &&
+    transferableUnionMembers.length > 0 &&
+    (!secondEntry || keepAttachedLocked);
+
   return (
     <section className="flex flex-col border-b border-slate-200 bg-white">
       <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-1.5">
@@ -354,7 +428,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
             type="button"
             disabled={isSpinning}
             onClick={() => setSpinnerMode('POP_5')}
-            className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+            className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
               spinnerMode === 'POP_5'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -366,7 +440,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
             type="button"
             disabled={isSpinning}
             onClick={() => setSpinnerMode('PAIR_2SPIN')}
-            className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+            className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
               spinnerMode === 'PAIR_2SPIN'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -381,7 +455,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
             type="button"
             onClick={() => setKeepAttachedLocked((v) => !v)}
             title="Keep 1st spin name attached across multiple spins"
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
               keepAttachedLocked
                 ? 'border-slate-900 bg-slate-900 text-white'
                 : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900'
@@ -402,7 +476,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
         <canvas
           ref={canvasRef}
           onClick={() => handleSpin('AUTO')}
-          className={`h-[236px] w-[236px] ${
+          className={`h-[232px] w-[232px] ${
             isSpinning ? 'cursor-wait' : 'cursor-pointer'
           }`}
           aria-label="Nations wheel spinner"
@@ -477,7 +551,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
             )}
           </div>
         ) : (
-          <div className="mt-2.5 w-full rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+          <div className="mt-2.5 w-full rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-2">
             {!attachedEntry && !secondEntry && (
               <div className="flex items-center justify-between text-[11px] text-slate-500">
                 <span>1st Spin: Attaches 1st team</span>
@@ -499,6 +573,11 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
                     </div>
                     <div className="truncate font-display text-xs font-bold text-slate-900">
                       {attachedEntry.name}
+                      {activeUnionForFirst && (
+                        <span className="ml-1.5 font-sans text-[10px] font-medium text-slate-500">
+                          · {activeUnionForFirst.name}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -533,19 +612,50 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
                     </span>
                   </div>
                 </div>
+
                 {attachedEntry.teamId &&
                   secondEntry.teamId &&
                   attachedEntry.teamId !== secondEntry.teamId && (
                     <div className="text-center text-[11px] font-semibold text-slate-600">
-                      5 nearest of {secondEntry.name} converted to {attachedEntry.name}
+                      5 nearest of {secondEntry.name} converted to{' '}
+                      {attachedEntry.name}
                     </div>
                   )}
+              </div>
+            )}
+
+            {/* Union 1st-Spin Turn Transfer */}
+            {showUnionTransfer && activeUnionForFirst && (
+              <div className="border-t border-slate-200 pt-2">
+                <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                  <ArrowRightLeft className="h-3 w-3 shrink-0 text-slate-500" />
+                  <span className="truncate">
+                    Transfer 1st spin turn ({activeUnionForFirst.name}):
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {transferableUnionMembers.map((member) => (
+                    <button
+                      key={member.id}
+                      type="button"
+                      disabled={isSpinning}
+                      onClick={() => onTransferFirstSpin(member)}
+                      className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 transition-colors hover:border-slate-900 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/20"
+                        style={{ backgroundColor: member.color }}
+                      />
+                      <span>{member.name}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
         )}
 
-        {/* Wheel Mode & Editor Toggle for 2-Spin Mode */}
+        {/* Wheel Mode & Editor Toggle for 2-Spin */}
         {spinnerMode === 'PAIR_2SPIN' && (
           <div className="mt-2 flex w-full items-center justify-between text-xs">
             <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5">
@@ -587,7 +697,7 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
         {spinnerMode === 'PAIR_2SPIN' && showEditor && (
           <div className="mt-2 w-full space-y-2 border-t border-slate-200 pt-2">
             <label className="flex items-center justify-between text-xs text-slate-600 cursor-pointer">
-              <span>Exclude attached name on 2nd spin</span>
+              <span>Exclude 1st spin name on 2nd spin</span>
               <input
                 type="checkbox"
                 checked={excludeAttachedOnSecond}
@@ -596,9 +706,22 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
               />
             </label>
 
+            <label className="flex items-center justify-between text-xs text-slate-600 cursor-pointer">
+              <span>Exclude union teammates on 2nd spin</span>
+              <input
+                type="checkbox"
+                checked={excludeUnionOnSecond}
+                onChange={(e) => setExcludeUnionOnSecond(e.target.checked)}
+                className="h-3.5 w-3.5 accent-slate-900"
+              />
+            </label>
+
             {!syncWithTeams && (
               <div className="space-y-2">
-                <form onSubmit={handleAddCustomEntry} className="flex items-center gap-1.5">
+                <form
+                  onSubmit={handleAddCustomEntry}
+                  className="flex items-center gap-1.5"
+                >
                   <select
                     value={newColor}
                     onChange={(e) => setNewColor(e.target.value)}
@@ -674,13 +797,17 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
                         className="h-2 w-2 rounded-full shrink-0"
                         style={{ backgroundColor: item.first.color }}
                       />
-                      <span className="font-semibold truncate">{item.first.name}</span>
+                      <span className="font-semibold truncate">
+                        {item.first.name}
+                      </span>
                       <span className="text-slate-400">+</span>
                       <span
                         className="h-2 w-2 rounded-full shrink-0"
                         style={{ backgroundColor: item.second.color }}
                       />
-                      <span className="font-semibold truncate">{item.second.name}</span>
+                      <span className="font-semibold truncate">
+                        {item.second.name}
+                      </span>
                     </div>
                   ))}
                 </div>

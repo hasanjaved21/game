@@ -3,6 +3,7 @@ import {
   Boat,
   SpinPairResult,
   Team,
+  Union,
   WheelEntry,
 } from '../types/game';
 
@@ -15,6 +16,8 @@ export interface SavedGameState {
   units: ArmyUnit[];
   boats: Boat[];
   alliances: Record<string, string[]>;
+  unions?: Union[];
+  bombsByTeam?: Record<string, number>;
   popWinner: WheelEntry | null;
   attachedEntry: WheelEntry | null;
   secondEntry: WheelEntry | null;
@@ -53,6 +56,11 @@ export function loadSavedGame(): SavedGameState | null {
       alliances:
         parsed.alliances && typeof parsed.alliances === 'object'
           ? parsed.alliances
+          : {},
+      unions: Array.isArray(parsed.unions) ? parsed.unions : [],
+      bombsByTeam:
+        parsed.bombsByTeam && typeof parsed.bombsByTeam === 'object'
+          ? parsed.bombsByTeam
           : {},
       popWinner: parsed.popWinner ?? null,
       attachedEntry: parsed.attachedEntry ?? null,

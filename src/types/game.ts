@@ -95,6 +95,19 @@ export interface FloatingText {
   vy: number;
 }
 
+export interface NuclearBomb {
+  id: string;
+  teamId: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  x: number;
+  y: number;
+  progress: number;
+  color: string;
+}
+
 export interface WheelEntry {
   id: string;
   name: string;
@@ -107,6 +120,13 @@ export interface SpinPairResult {
   first: WheelEntry;
   second: WheelEntry;
   timestamp: number;
+}
+
+export interface Union {
+  id: string;
+  name: string;
+  color: string;
+  memberTeamIds: string[];
 }
 
 export interface BattleLogEntry {
