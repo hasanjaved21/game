@@ -122,13 +122,6 @@ export interface SpinPairResult {
   timestamp: number;
 }
 
-export interface Union {
-  id: string;
-  name: string;
-  color: string;
-  memberTeamIds: string[];
-}
-
 export interface BattleLogEntry {
   id: string;
   text: string;

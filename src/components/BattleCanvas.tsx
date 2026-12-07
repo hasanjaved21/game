@@ -873,7 +873,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           };
         },
         convertMembers: (fromTeamId: string, toTeamId: string, count = 5) => {
-          if (fromTeamId === toTeamId) return;
+          if (fromTeamId === toTeamId || areAllied(fromTeamId, toTeamId)) return;
           const fromTeam = teamsRef.current.find((t) => t.id === fromTeamId);
           const toTeam = teamsRef.current.find((t) => t.id === toTeamId);
           if (!fromTeam || !toTeam) return;

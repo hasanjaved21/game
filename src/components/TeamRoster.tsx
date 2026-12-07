@@ -7,13 +7,11 @@ import {
   Crosshair,
   Edit2,
   Handshake,
-  Plus,
   RotateCcw,
-  Trash2,
 } from 'lucide-react';
-import { Team, Union } from '../types/game';
+import { Team } from '../types/game';
 
-type RosterTab = 'NATIONS' | 'UNIONS' | 'SWAP' | 'NUCLEAR';
+type RosterTab = 'NATIONS' | 'SWAP' | 'NUCLEAR';
 export type SwapPhase = 'IDLE' | 'PICK_FIRST' | 'PICK_SECOND';
 
 function getContrastTextColor(hex: string): string {
@@ -26,15 +24,6 @@ function getContrastTextColor(hex: string): string {
   return luminance > 165 ? '#0F172A' : '#FFFFFF';
 }
 
-const UNION_COLOR_PRESETS = [
-  '#0F172A',
-  '#2563EB',
-  '#059669',
-  '#D97706',
-  '#9333EA',
-  '#DC2626',
-];
-
 interface TeamRosterProps {
   teams: Team[];
   unitCounts: Record<string, number>;
@@ -43,7 +32,6 @@ interface TeamRosterProps {
   nukeTargetingTeamId: string | null;
   boatStatus: Record<string, { alive: boolean; passengers: number }>;
   alliances: Record<string, string[]>;
-  unions: Union[];
   swapPhase: SwapPhase;
   swapFirstCount: number;
   swapSecondCount: number;
@@ -55,9 +43,6 @@ interface TeamRosterProps {
   onToggleAlliance: (teamA: string, teamB: string) => void;
   onRenameTeam: (teamId: string, newName: string) => void;
   onResetSave: () => void;
-  onCreateUnion: (name: string, color: string, memberTeamIds: string[]) => void;
-  onToggleUnionMember: (unionId: string, teamId: string) => void;
-  onDeleteUnion: (unionId: string) => void;
   onStartSwap: () => void;
   onProceedSwapSecond: () => void;
   onBackSwapFirst: () => void;
@@ -73,7 +58,6 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
   nukeTargetingTeamId,
   boatStatus,
   alliances,
-  unions,
   swapPhase,
   swapFirstCount,
   swapSecondCount,
@@ -85,9 +69,6 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
   onToggleAlliance,
   onRenameTeam,
   onResetSave,
-  onCreateUnion,
-  onToggleUnionMember,
-  onDeleteUnion,
   onStartSwap,
   onProceedSwapSecond,
   onBackSwapFirst,
@@ -99,11 +80,6 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
   const [editValue, setEditValue] = useState('');
   const [allyDrawerTeamId, setAllyDrawerTeamId] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
-
-  // Union creation state
-  const [unionName, setUnionName] = useState('');
-  const [unionColor, setUnionColor] = useState(UNION_COLOR_PRESETS[1]);
-  const [draftMemberIds, setDraftMemberIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (!confirmReset) return;
@@ -124,18 +100,6 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
     setEditingId(null);
   };
 
-  const handleUnionSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const finalName = unionName.trim() || `Union ${unions.length + 1}`;
-    onCreateUnion(finalName, unionColor, draftMemberIds);
-    setUnionName('');
-    setDraftMemberIds([]);
-    const idx = UNION_COLOR_PRESETS.indexOf(unionColor);
-    setUnionColor(
-      UNION_COLOR_PRESETS[(idx + 1) % UNION_COLOR_PRESETS.length]
-    );
-  };
-
   return (
     <section className="flex flex-1 flex-col bg-white min-h-0">
       {/* Header + Segmented Section Tabs */}
@@ -145,7 +109,7 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('NATIONS')}
-              className={`rounded-md px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'NATIONS'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -155,19 +119,8 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('UNIONS')}
-              className={`rounded-md px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 ${
-                activeTab === 'UNIONS'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Unions{unions.length > 0 ? ` (${unions.length})` : ''}
-            </button>
-            <button
-              type="button"
               onClick={() => setActiveTab('SWAP')}
-              className={`rounded-md px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'SWAP'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -178,7 +131,7 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('NUCLEAR')}
-              className={`rounded-md px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'NUCLEAR'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -230,9 +183,6 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
             const canBuyBoat = !boat.alive && landCount >= 10;
             const teamAllies = alliances[team.id] ?? [];
             const isAllyOpen = allyDrawerTeamId === team.id;
-            const teamUnion = unions.find((u) =>
-              u.memberTeamIds.includes(team.id)
-            );
 
             return (
               <div key={team.id} className="py-1">
@@ -300,14 +250,6 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
                           <>
                             <span aria-hidden="true">·</span>
                             <span>{boat.passengers} on boat</span>
-                          </>
-                        )}
-                        {teamUnion && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-sans font-semibold text-slate-600 truncate max-w-[90px]">
-                              {teamUnion.name}
-                            </span>
                           </>
                         )}
                         {teamAllies.length > 0 && (
@@ -390,8 +332,8 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
                 {isAllyOpen && (
                   <div className="mx-2.5 mt-1 mb-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
                     <div className="mb-1.5 text-[11px] font-semibold text-slate-600">
-                      Toggle allies for {team.name} (allies never attack each
-                      other):
+                      Toggle allies for {team.name} (allies cannot attack or
+                      attach each other, and can exchange 1st-spin turns):
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {teams
@@ -428,157 +370,7 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
         </div>
       )}
 
-      {/* TAB 2: UNIONS */}
-      {activeTab === 'UNIONS' && (
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-          <form
-            onSubmit={handleUnionSubmit}
-            className="space-y-2 border-b border-slate-100 pb-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-900">
-                Make a Union
-              </span>
-              <div className="flex items-center gap-1">
-                {UNION_COLOR_PRESETS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setUnionColor(c)}
-                    aria-label={`Select union color ${c}`}
-                    className={`h-3.5 w-3.5 rounded-full border transition-transform ${
-                      unionColor === c
-                        ? 'scale-115 border-slate-900 ring-2 ring-slate-900/20'
-                        : 'border-black/20'
-                    }`}
-                    style={{ backgroundColor: c }}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={unionName}
-                onChange={(e) => setUnionName(e.target.value)}
-                placeholder={`Union ${unions.length + 1} name…`}
-                maxLength={24}
-                className="h-8 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="inline-flex h-8 items-center gap-1 rounded-md bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Create
-              </button>
-            </div>
-
-            <div className="text-[11px] text-slate-500">
-              Select countries to include (or toggle members below after
-              creating):
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {teams.map((t) => {
-                const picked = draftMemberIds.includes(t.id);
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() =>
-                      setDraftMemberIds((prev) =>
-                        prev.includes(t.id)
-                          ? prev.filter((id) => id !== t.id)
-                          : [...prev, t.id]
-                      )
-                    }
-                    className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                      picked
-                        ? 'border-slate-900 bg-slate-900 text-white'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <span
-                      className="h-2.5 w-2.5 rounded-full border border-white/40"
-                      style={{ backgroundColor: t.color }}
-                    />
-                    <span>{t.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </form>
-
-          {unions.length === 0 ? (
-            <p className="py-2 text-center text-xs text-slate-500">
-              No unions yet. Countries in the same union can transfer their 1st
-              spin turn to any union teammate.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {unions.map((union) => {
-                const members = teams.filter((t) =>
-                  union.memberTeamIds.includes(t.id)
-                );
-                return (
-                  <div key={union.id} className="py-2.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="h-3 w-3 shrink-0 rounded-full border border-black/20"
-                          style={{ backgroundColor: union.color }}
-                        />
-                        <span className="truncate text-xs font-bold text-slate-900">
-                          {union.name}
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
-                          {members.length} countries
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteUnion(union.id)}
-                        className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                        aria-label={`Delete ${union.name}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap gap-1.5">
-                      {teams.map((t) => {
-                        const inThisUnion = union.memberTeamIds.includes(t.id);
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => onToggleUnionMember(union.id, t.id)}
-                            className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                              inThisUnion
-                                ? 'border-slate-900 bg-slate-900 text-white'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            <span
-                              className="h-2.5 w-2.5 rounded-full border border-white/40"
-                              style={{ backgroundColor: t.color }}
-                            />
-                            <span>{t.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 3: INTERACTIVE SWAP */}
+      {/* TAB 2: INTERACTIVE SWAP */}
       {activeTab === 'SWAP' && (
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
           <div>

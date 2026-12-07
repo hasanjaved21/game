@@ -9,7 +9,7 @@ import {
   Users,
 } from 'lucide-react';
 import { TEAM_COLOR_PALETTE } from '../data/presets';
-import { SpinPairResult, Team, Union, WheelEntry } from '../types/game';
+import { SpinPairResult, Team, WheelEntry } from '../types/game';
 import { soundEngine } from '../utils/audio';
 
 type SpinnerMode = 'POP_5' | 'PAIR_2SPIN';
@@ -17,7 +17,7 @@ type SpinnerMode = 'POP_5' | 'PAIR_2SPIN';
 interface BattleWheelProps {
   teams: Team[];
   unitCounts: Record<string, number>;
-  unions: Union[];
+  alliances: Record<string, string[]>;
   attachedEntry: WheelEntry | null;
   secondEntry: WheelEntry | null;
   popWinner: WheelEntry | null;
@@ -42,7 +42,7 @@ function getContrastText(hex: string): string {
 export const BattleWheel: React.FC<BattleWheelProps> = ({
   teams,
   unitCounts,
-  unions,
+  alliances,
   attachedEntry,
   secondEntry,
   popWinner,
@@ -66,7 +66,6 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
   const [newColor, setNewColor] = useState(TEAM_COLOR_PALETTE[0].color);
   const [keepAttachedLocked, setKeepAttachedLocked] = useState(false);
   const [excludeAttachedOnSecond, setExcludeAttachedOnSecond] = useState(true);
-  const [excludeUnionOnSecond, setExcludeUnionOnSecond] = useState(false);
   const [isSpinning, setIsSpinning] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
 
@@ -89,56 +88,64 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
     return customEntries;
   }, [spinnerMode, syncWithTeams, teams, unitCounts, customEntries]);
 
+  const getSecondSpinFilteredEntries = (first: WheelEntry): WheelEntry[] => {
+    let filtered = baseEntries;
+    if (excludeAttachedOnSecond) {
+      filtered = filtered.filter((e) => e.id !== first.id);
+    }
+    // Allies can never attach each other on the 2nd spin
+    if (first.teamId) {
+      const allyIds = alliances[first.teamId] ?? [];
+      if (allyIds.length > 0) {
+        filtered = filtered.filter(
+          (e) => !e.teamId || !allyIds.includes(e.teamId)
+        );
+      }
+    }
+    return filtered;
+  };
+
   const activeWheelEntries = useMemo(() => {
     if (
       spinnerMode === 'PAIR_2SPIN' &&
       attachedEntry &&
-      !secondEntry &&
-      baseEntries.length > 1
+      (!secondEntry || keepAttachedLocked)
     ) {
       let filtered = baseEntries;
       if (excludeAttachedOnSecond) {
         filtered = filtered.filter((e) => e.id !== attachedEntry.id);
       }
-      if (excludeUnionOnSecond && attachedEntry.teamId) {
-        const union = unions.find((u) =>
-          u.memberTeamIds.includes(attachedEntry.teamId!)
-        );
-        if (union) {
+      if (attachedEntry.teamId) {
+        const allyIds = alliances[attachedEntry.teamId] ?? [];
+        if (allyIds.length > 0) {
           filtered = filtered.filter(
-            (e) => !e.teamId || !union.memberTeamIds.includes(e.teamId)
+            (e) => !e.teamId || !allyIds.includes(e.teamId)
           );
         }
       }
-      return filtered.length > 0 ? filtered : baseEntries;
+      return filtered;
     }
     return baseEntries;
   }, [
     spinnerMode,
     baseEntries,
     excludeAttachedOnSecond,
-    excludeUnionOnSecond,
     attachedEntry,
     secondEntry,
-    unions,
+    keepAttachedLocked,
+    alliances,
   ]);
 
-  const activeUnionForFirst = useMemo(() => {
-    if (!attachedEntry?.teamId) return null;
-    return (
-      unions.find((u) => u.memberTeamIds.includes(attachedEntry.teamId!)) ??
-      null
-    );
-  }, [attachedEntry, unions]);
-
-  const transferableUnionMembers = useMemo(() => {
-    if (!activeUnionForFirst || !attachedEntry?.teamId) return [];
+  const alliesForFirst = useMemo(() => {
+    if (!attachedEntry?.teamId) return [];
+    const allyIds = alliances[attachedEntry.teamId] ?? [];
     return teams.filter(
       (t) =>
-        activeUnionForFirst.memberTeamIds.includes(t.id) &&
-        t.id !== attachedEntry.teamId
+        allyIds.includes(t.id) &&
+        t.id !== attachedEntry.teamId &&
+        (unitCounts[t.id] ?? 0) > 0
     );
-  }, [activeUnionForFirst, attachedEntry, teams]);
+  }, [attachedEntry, alliances, teams, unitCounts]);
 
   const drawWheel = (angle: number, kick: number) => {
     const canvas = canvasRef.current;
@@ -178,10 +185,14 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
       ctx.fillStyle = '#F1F5F9';
       ctx.fill();
       ctx.fillStyle = '#64748B';
-      ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
+      ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('Add entries below', cx, cy);
+      ctx.fillText(
+        attachedEntry ? 'Only allies remain' : 'Add entries below',
+        cx,
+        cy
+      );
       ctx.restore();
       return;
     }
@@ -282,22 +293,6 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
     let rel = (pointerAngle - angle) % (Math.PI * 2);
     if (rel < 0) rel += Math.PI * 2;
     return Math.floor(rel / slice) % count;
-  };
-
-  const getSecondSpinFilteredEntries = (first: WheelEntry): WheelEntry[] => {
-    let filtered = baseEntries;
-    if (excludeAttachedOnSecond && baseEntries.length > 1) {
-      filtered = filtered.filter((e) => e.id !== first.id);
-    }
-    if (excludeUnionOnSecond && first.teamId) {
-      const union = unions.find((u) => u.memberTeamIds.includes(first.teamId!));
-      if (union) {
-        filtered = filtered.filter(
-          (e) => !e.teamId || !union.memberTeamIds.includes(e.teamId)
-        );
-      }
-    }
-    return filtered.length > 0 ? filtered : baseEntries;
   };
 
   const handleSpin = (mode?: 'AUTO' | 'RESPIN_SECOND') => {
@@ -414,10 +409,10 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
     ((Boolean(attachedEntry) && !secondEntry) ||
       (Boolean(attachedEntry) && Boolean(secondEntry) && keepAttachedLocked));
 
-  const showUnionTransfer =
+  const showAllyTransfer =
     spinnerMode === 'PAIR_2SPIN' &&
     Boolean(attachedEntry) &&
-    transferableUnionMembers.length > 0 &&
+    alliesForFirst.length > 0 &&
     (!secondEntry || keepAttachedLocked);
 
   return (
@@ -573,19 +568,25 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
                     </div>
                     <div className="truncate font-display text-xs font-bold text-slate-900">
                       {attachedEntry.name}
-                      {activeUnionForFirst && (
-                        <span className="ml-1.5 font-sans text-[10px] font-medium text-slate-500">
-                          · {activeUnionForFirst.name}
-                        </span>
-                      )}
                     </div>
                   </div>
                 </div>
                 <span className="text-[11px] font-semibold text-slate-600 shrink-0">
-                  Spin 2nd next
+                  {activeWheelEntries.length === 0
+                    ? 'Only allies left'
+                    : 'Spin 2nd next'}
                 </span>
               </div>
             )}
+
+            {attachedEntry &&
+              nextSpinIsSecond &&
+              activeWheelEntries.length === 0 && (
+                <div className="text-[11px] font-medium text-amber-700">
+                  All other countries are allies of {attachedEntry.name}. Allies
+                  cannot attach each other.
+                </div>
+              )}
 
             {attachedEntry && secondEntry && (
               <div className="space-y-1.5">
@@ -624,29 +625,29 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
               </div>
             )}
 
-            {/* Union 1st-Spin Turn Transfer */}
-            {showUnionTransfer && activeUnionForFirst && (
+            {/* Ally 1st-Spin Turn Exchange */}
+            {showAllyTransfer && (
               <div className="border-t border-slate-200 pt-2">
                 <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
                   <ArrowRightLeft className="h-3 w-3 shrink-0 text-slate-500" />
                   <span className="truncate">
-                    Transfer 1st spin turn ({activeUnionForFirst.name}):
+                    Exchange 1st spin turn with ally:
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {transferableUnionMembers.map((member) => (
+                  {alliesForFirst.map((ally) => (
                     <button
-                      key={member.id}
+                      key={ally.id}
                       type="button"
                       disabled={isSpinning}
-                      onClick={() => onTransferFirstSpin(member)}
+                      onClick={() => onTransferFirstSpin(ally)}
                       className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 transition-colors hover:border-slate-900 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap"
                     >
                       <span
                         className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/20"
-                        style={{ backgroundColor: member.color }}
+                        style={{ backgroundColor: ally.color }}
                       />
-                      <span>{member.name}</span>
+                      <span>{ally.name}</span>
                     </button>
                   ))}
                 </div>
@@ -706,15 +707,10 @@ export const BattleWheel: React.FC<BattleWheelProps> = ({
               />
             </label>
 
-            <label className="flex items-center justify-between text-xs text-slate-600 cursor-pointer">
-              <span>Exclude union teammates on 2nd spin</span>
-              <input
-                type="checkbox"
-                checked={excludeUnionOnSecond}
-                onChange={(e) => setExcludeUnionOnSecond(e.target.checked)}
-                className="h-3.5 w-3.5 accent-slate-900"
-              />
-            </label>
+            <div className="text-[11px] text-slate-500">
+              Allies are automatically excluded on the 2nd spin and can exchange
+              1st-spin turns.
+            </div>
 
             {!syncWithTeams && (
               <div className="space-y-2">

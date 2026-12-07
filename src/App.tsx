@@ -20,7 +20,6 @@ import {
   BattleLogEntry,
   SpinPairResult,
   Team,
-  Union,
   WheelEntry,
 } from './types/game';
 import { soundEngine } from './utils/audio';
@@ -61,7 +60,6 @@ export default function App() {
         boats: saved.boats,
         bombsByTeam: saved.bombsByTeam ?? {},
         alliances: saved.alliances,
-        unions: saved.unions ?? [],
         popWinner: saved.popWinner,
         attachedEntry: saved.attachedEntry,
         secondEntry: saved.secondEntry,
@@ -75,7 +73,6 @@ export default function App() {
       boats: fresh.boats,
       bombsByTeam: {} as Record<string, number>,
       alliances: {} as Record<string, string[]>,
-      unions: [] as Union[],
       popWinner: null as WheelEntry | null,
       attachedEntry: null as WheelEntry | null,
       secondEntry: null as WheelEntry | null,
@@ -132,7 +129,6 @@ export default function App() {
   const [alliances, setAlliances] = useState<Record<string, string[]>>(
     initialStartup.alliances
   );
-  const [unions, setUnions] = useState<Union[]>(initialStartup.unions);
 
   // Spinner state
   const [popWinner, setPopWinner] = useState<WheelEntry | null>(
@@ -159,7 +155,6 @@ export default function App() {
   const latestMetaRef = useRef({
     teams,
     alliances,
-    unions,
     popWinner,
     attachedEntry,
     secondEntry,
@@ -168,7 +163,6 @@ export default function App() {
   latestMetaRef.current = {
     teams,
     alliances,
-    unions,
     popWinner,
     attachedEntry,
     secondEntry,
@@ -191,7 +185,6 @@ export default function App() {
       boats: snap.boats,
       bombsByTeam: snap.bombsByTeam,
       alliances: meta.alliances,
-      unions: meta.unions,
       popWinner: meta.popWinner,
       attachedEntry: meta.attachedEntry,
       secondEntry: meta.secondEntry,
@@ -204,7 +197,6 @@ export default function App() {
   }, [
     teams,
     alliances,
-    unions,
     bombCounts,
     popWinner,
     attachedEntry,
@@ -235,7 +227,6 @@ export default function App() {
     const fresh = createInitialWorld();
     setTeams(fresh.teams);
     setAlliances({});
-    setUnions([]);
     setBombCounts({});
     setNukeTargetingTeamId(null);
     setPopWinner(null);
@@ -343,11 +334,23 @@ export default function App() {
         entry.teamId &&
         attachedEntry.teamId !== entry.teamId
       ) {
-        canvasHandleRef.current?.convertMembers(
-          entry.teamId,
-          attachedEntry.teamId,
-          5
+        const isAllied = (alliances[attachedEntry.teamId] ?? []).includes(
+          entry.teamId
         );
+        if (isAllied) {
+          handleBattleLog({
+            id: `ally-block-${Date.now()}`,
+            text: `${attachedEntry.name} & ${entry.name} are allies — cannot attach`,
+            color: attachedEntry.color,
+            timestamp: Date.now(),
+          });
+        } else {
+          canvasHandleRef.current?.convertMembers(
+            entry.teamId,
+            attachedEntry.teamId,
+            5
+          );
+        }
       }
       setSpinHistory((prev) =>
         [
@@ -368,59 +371,6 @@ export default function App() {
     setSecondEntry(null);
   };
 
-  const handleCreateUnion = (
-    name: string,
-    color: string,
-    memberTeamIds: string[]
-  ) => {
-    const uniqueIds = Array.from(new Set(memberTeamIds));
-    const newUnion: Union = {
-      id: `union-${Date.now()}`,
-      name,
-      color,
-      memberTeamIds: uniqueIds,
-    };
-
-    setUnions((prev) => [
-      ...prev.map((u) => ({
-        ...u,
-        memberTeamIds: u.memberTeamIds.filter((id) => !uniqueIds.includes(id)),
-      })),
-      newUnion,
-    ]);
-
-    handleBattleLog({
-      id: `union-create-${Date.now()}`,
-      text: `${name} union formed (${uniqueIds.length} countries)`,
-      color,
-      timestamp: Date.now(),
-    });
-  };
-
-  const handleToggleUnionMember = (unionId: string, teamId: string) => {
-    setUnions((prev) =>
-      prev.map((u) => {
-        if (u.id === unionId) {
-          const exists = u.memberTeamIds.includes(teamId);
-          return {
-            ...u,
-            memberTeamIds: exists
-              ? u.memberTeamIds.filter((id) => id !== teamId)
-              : [...u.memberTeamIds, teamId],
-          };
-        }
-        return {
-          ...u,
-          memberTeamIds: u.memberTeamIds.filter((id) => id !== teamId),
-        };
-      })
-    );
-  };
-
-  const handleDeleteUnion = (unionId: string) => {
-    setUnions((prev) => prev.filter((u) => u.id !== unionId));
-  };
-
   const handleTransferFirstSpin = (targetTeam: Team) => {
     const transferredEntry: WheelEntry = {
       id: targetTeam.id,
@@ -436,7 +386,7 @@ export default function App() {
     soundEngine.playAttachChime();
     handleBattleLog({
       id: `transfer-${Date.now()}`,
-      text: `${prevName ?? 'Union'} transferred 1st spin turn to ${targetTeam.name}`,
+      text: `${prevName ?? 'Ally'} exchanged 1st spin turn with ${targetTeam.name}`,
       color: targetTeam.color,
       timestamp: Date.now(),
     });
@@ -764,7 +714,7 @@ export default function App() {
         <BattleWheel
           teams={teams}
           unitCounts={unitCounts}
-          unions={unions}
+          alliances={alliances}
           attachedEntry={attachedEntry}
           secondEntry={secondEntry}
           popWinner={popWinner}
@@ -784,7 +734,6 @@ export default function App() {
           nukeTargetingTeamId={nukeTargetingTeamId}
           boatStatus={boatStatus}
           alliances={alliances}
-          unions={unions}
           swapPhase={swapPhase}
           swapFirstCount={swapFirstIds.length}
           swapSecondCount={swapSecondIds.length}
@@ -800,9 +749,6 @@ export default function App() {
           onToggleAlliance={handleToggleAlliance}
           onRenameTeam={handleRenameTeam}
           onResetSave={handleResetSave}
-          onCreateUnion={handleCreateUnion}
-          onToggleUnionMember={handleToggleUnionMember}
-          onDeleteUnion={handleDeleteUnion}
           onStartSwap={handleStartSwap}
           onProceedSwapSecond={handleProceedSwapSecond}
           onBackSwapFirst={handleBackSwapFirst}
