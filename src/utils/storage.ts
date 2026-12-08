@@ -1,6 +1,8 @@
 import {
   ArmyUnit,
   Boat,
+  Bunker,
+  OilBarrel,
   SpinPairResult,
   Team,
   WheelEntry,
@@ -16,6 +18,9 @@ export interface SavedGameState {
   boats: Boat[];
   alliances: Record<string, string[]>;
   bombsByTeam?: Record<string, number>;
+  oilBarrels?: OilBarrel[];
+  bunkers?: Bunker[];
+  hubOwners?: Record<string, string | null>;
   popWinner: WheelEntry | null;
   attachedEntry: WheelEntry | null;
   secondEntry: WheelEntry | null;
@@ -58,6 +63,17 @@ export function loadSavedGame(): SavedGameState | null {
       bombsByTeam:
         parsed.bombsByTeam && typeof parsed.bombsByTeam === 'object'
           ? parsed.bombsByTeam
+          : {},
+      oilBarrels:
+        Array.isArray(parsed.oilBarrels) && parsed.oilBarrels.length === 10
+          ? parsed.oilBarrels
+          : undefined,
+      bunkers: Array.isArray(parsed.bunkers)
+        ? parsed.bunkers.map((bk) => ({ ...bk, selected: false }))
+        : [],
+      hubOwners:
+        parsed.hubOwners && typeof parsed.hubOwners === 'object'
+          ? parsed.hubOwners
           : {},
       popWinner: parsed.popWinner ?? null,
       attachedEntry: parsed.attachedEntry ?? null,

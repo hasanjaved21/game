@@ -29,6 +29,7 @@ interface TeamRosterProps {
   unitCounts: Record<string, number>;
   nonKingLandCounts: Record<string, number>;
   bombCounts: Record<string, number>;
+  oilBarrelCounts: Record<string, number>;
   nukeTargetingTeamId: string | null;
   boatStatus: Record<string, { alive: boolean; passengers: number }>;
   alliances: Record<string, string[]>;
@@ -55,6 +56,7 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
   unitCounts,
   nonKingLandCounts,
   bombCounts,
+  oilBarrelCounts,
   nukeTargetingTeamId,
   boatStatus,
   alliances,
@@ -238,6 +240,14 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
 
                       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 tabular-nums">
                         <span>{count} pop</span>
+                        {(oilBarrelCounts[team.id] ?? 0) > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-amber-700">
+                              {oilBarrelCounts[team.id]} oil
+                            </span>
+                          </>
+                        )}
                         {(bombCounts[team.id] ?? 0) > 0 && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -468,14 +478,16 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
       {activeTab === 'NUCLEAR' && (
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100 px-2 py-1">
           <div className="px-2.5 py-1.5 text-[11px] text-slate-500">
-            1 nuclear bomb = 10 non-King people · Blast destroys 6–10 nearby
-            enemies
+            1 nuke = 10 people (-2 per owned oil barrel) · Blast destroys 6–10
+            nearby enemies
           </div>
 
           {teams.map((team) => {
             const bombs = bombCounts[team.id] ?? 0;
+            const barrels = oilBarrelCounts[team.id] ?? 0;
+            const cost = Math.max(1, 10 - barrels * 2);
             const spendable = nonKingLandCounts[team.id] ?? 0;
-            const canBuy = spendable >= 10;
+            const canBuy = spendable >= cost;
             const isTargeting = nukeTargetingTeamId === team.id;
 
             return (
@@ -492,12 +504,20 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
                     <div className="truncate text-xs font-bold text-slate-900">
                       {team.name}
                     </div>
-                    <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 tabular-nums">
                       <span className="font-semibold text-slate-800">
                         {bombs} {bombs === 1 ? 'nuke' : 'nukes'}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{spendable} ready</span>
+                      {barrels > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-amber-700">
+                            {barrels} oil (-{Math.min(9, barrels * 2)})
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -509,8 +529,8 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
                     onClick={() => onBuyBomb(team.id)}
                     title={
                       canBuy
-                        ? `Buy 1 nuclear bomb for ${team.name} (costs 10 people)`
-                        : `Need 10 non-King people on land (${spendable}/10)`
+                        ? `Buy 1 nuclear bomb for ${team.name} (costs ${cost} people)`
+                        : `Need ${cost} non-King people on land (${spendable}/${cost})`
                     }
                     className={`rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
                       canBuy
@@ -518,7 +538,7 @@ export const TeamRoster: React.FC<TeamRosterProps> = ({
                         : 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
                     }`}
                   >
-                    Buy (10)
+                    Buy ({cost})
                   </button>
 
                   {isTargeting ? (

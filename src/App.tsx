@@ -11,6 +11,7 @@ import {
 import {
   BattleCanvas,
   BattleCanvasHandle,
+  OilPayoutNotice,
   TopBoatAction,
 } from './components/BattleCanvas';
 import { BattleWheel } from './components/BattleWheel';
@@ -18,6 +19,7 @@ import { SwapPhase, TeamRoster } from './components/TeamRoster';
 import { createInitialWorld } from './data/presets';
 import {
   BattleLogEntry,
+  OilBarrel,
   SpinPairResult,
   Team,
   WheelEntry,
@@ -59,6 +61,7 @@ export default function App() {
         units: saved.units,
         boats: saved.boats,
         bombsByTeam: saved.bombsByTeam ?? {},
+        oilBarrels: saved.oilBarrels,
         alliances: saved.alliances,
         popWinner: saved.popWinner,
         attachedEntry: saved.attachedEntry,
@@ -72,6 +75,7 @@ export default function App() {
       units: fresh.units,
       boats: fresh.boats,
       bombsByTeam: {} as Record<string, number>,
+      oilBarrels: undefined as OilBarrel[] | undefined,
       alliances: {} as Record<string, string[]>,
       popWinner: null as WheelEntry | null,
       attachedEntry: null as WheelEntry | null,
@@ -110,6 +114,21 @@ export default function App() {
   const [bombCounts, setBombCounts] = useState<Record<string, number>>(
     initialStartup.bombsByTeam
   );
+  const [oilBarrelCounts, setOilBarrelCounts] = useState<
+    Record<string, number>
+  >(() => {
+    const map: Record<string, number> = {};
+    if (initialStartup.oilBarrels) {
+      for (const barrel of initialStartup.oilBarrels) {
+        if (barrel.ownerTeamId) {
+          map[barrel.ownerTeamId] = (map[barrel.ownerTeamId] ?? 0) + 1;
+        }
+      }
+    }
+    return map;
+  });
+  const [oilBanner, setOilBanner] = useState<OilPayoutNotice[] | null>(null);
+  const oilBannerTimerRef = useRef<number | null>(null);
   const [nonKingLandCounts, setNonKingLandCounts] = useState<
     Record<string, number>
   >(() => {
@@ -184,6 +203,7 @@ export default function App() {
       units: snap.units,
       boats: snap.boats,
       bombsByTeam: snap.bombsByTeam,
+      oilBarrels: snap.oilBarrels,
       alliances: meta.alliances,
       popWinner: meta.popWinner,
       attachedEntry: meta.attachedEntry,
@@ -198,6 +218,7 @@ export default function App() {
     teams,
     alliances,
     bombCounts,
+    oilBarrelCounts,
     popWinner,
     attachedEntry,
     secondEntry,
@@ -219,6 +240,9 @@ export default function App() {
       window.clearInterval(intervalId);
       window.removeEventListener('beforeunload', onBeforeUnload);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (oilBannerTimerRef.current !== null) {
+        window.clearTimeout(oilBannerTimerRef.current);
+      }
     };
   }, [persistNow]);
 
@@ -228,6 +252,8 @@ export default function App() {
     setTeams(fresh.teams);
     setAlliances({});
     setBombCounts({});
+    setOilBarrelCounts({});
+    setOilBanner(null);
     setNukeTargetingTeamId(null);
     setPopWinner(null);
     setAttachedEntry(null);
@@ -240,6 +266,18 @@ export default function App() {
     canvasHandleRef.current?.resetWorld(fresh);
   }, []);
 
+  const handleOilPayout = useCallback((payouts: OilPayoutNotice[]) => {
+    if (payouts.length === 0) return;
+    setOilBanner(payouts);
+    if (oilBannerTimerRef.current !== null) {
+      window.clearTimeout(oilBannerTimerRef.current);
+    }
+    oilBannerTimerRef.current = window.setTimeout(() => {
+      setOilBanner(null);
+      oilBannerTimerRef.current = null;
+    }, 5000);
+  }, []);
+
   const handleStatsSync = useCallback(
     (
       counts: Record<string, number>,
@@ -248,7 +286,8 @@ export default function App() {
       selBoats: number,
       nextTopAction: TopBoatAction | null,
       nextBombs: Record<string, number>,
-      nextNonKingLand: Record<string, number>
+      nextNonKingLand: Record<string, number>,
+      nextOilBarrels: Record<string, number>
     ) => {
       setUnitCounts(counts);
       setBoatStatus(boats);
@@ -256,6 +295,7 @@ export default function App() {
       setSelectedBoatCount(selBoats);
       setBombCounts(nextBombs);
       setNonKingLandCounts(nextNonKingLand);
+      setOilBarrelCounts(nextOilBarrels);
       setTopBoatAction((prev) => {
         if (!prev && !nextTopAction) return prev;
         if (
@@ -504,9 +544,11 @@ export default function App() {
           initialUnits={initialStartup.units}
           initialBoats={initialStartup.boats}
           initialBombs={initialStartup.bombsByTeam}
+          initialOilBarrels={initialStartup.oilBarrels}
           alliances={alliances}
           nukeTargetingTeamId={nukeTargetingTeamId}
           onNukeLaunched={() => setNukeTargetingTeamId(null)}
+          onOilPayout={handleOilPayout}
           swapPickMode={swapPhase}
           swapFirstIds={swapFirstIds}
           swapSecondIds={swapSecondIds}
@@ -514,6 +556,41 @@ export default function App() {
           onStatsSync={handleStatsSync}
           onBattleLog={handleBattleLog}
         />
+
+        {/* Top-of-map Oil Payout Message (no timer shown) */}
+        {oilBanner && oilBanner.length > 0 && (
+          <div
+            className={`pointer-events-none absolute left-1/2 z-40 -translate-x-1/2 ${
+              nukeTargetingTeamId ||
+              swapPhase !== 'IDLE' ||
+              (topBoatAction &&
+                (topBoatAction.canLoad || topBoatAction.canUnload))
+                ? 'top-14'
+                : 'top-3'
+            }`}
+          >
+            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-lg border-2 border-amber-500 bg-white/95 px-3 py-1.5 shadow-md backdrop-blur-xs">
+              {oilBanner.map((item, idx) => (
+                <React.Fragment key={item.teamId}>
+                  {idx > 0 && (
+                    <span aria-hidden="true" className="text-slate-300">
+                      ·
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 whitespace-nowrap tabular-nums">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/20"
+                      style={{ backgroundColor: item.teamColor }}
+                    />
+                    <span>
+                      {item.teamName} get +{item.amount}
+                    </span>
+                  </span>
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Top-of-map Nuclear Bomb Targeting Banner */}
         {nukeTargetingTeamId && (() => {
@@ -731,6 +808,7 @@ export default function App() {
           unitCounts={unitCounts}
           nonKingLandCounts={nonKingLandCounts}
           bombCounts={bombCounts}
+          oilBarrelCounts={oilBarrelCounts}
           nukeTargetingTeamId={nukeTargetingTeamId}
           boatStatus={boatStatus}
           alliances={alliances}

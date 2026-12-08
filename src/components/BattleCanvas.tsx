@@ -12,16 +12,19 @@ import {
   Boat,
   FloatingText,
   NuclearBomb,
+  OilBarrel,
   Particle,
   Projectile,
   Team,
 } from '../types/game';
 import {
   createArmyUnit,
+  createInitialOilBarrels,
   createNationBoat,
   MAP_HEIGHT,
   MAP_IMAGE_SRC,
   MAP_WIDTH,
+  OIL_BARREL_IMAGE_SRC,
 } from '../data/presets';
 import { soundEngine } from '../utils/audio';
 import {
@@ -30,6 +33,13 @@ import {
   findNearestWater,
   isWaterAt,
 } from '../utils/waterMask';
+
+export interface OilPayoutNotice {
+  teamId: string;
+  teamName: string;
+  teamColor: string;
+  amount: number;
+}
 
 export interface BattleCanvasHandle {
   selectTeamUnits: (teamId: string) => void;
@@ -45,6 +55,7 @@ export interface BattleCanvasHandle {
     units: ArmyUnit[];
     boats: Boat[];
     bombsByTeam: Record<string, number>;
+    oilBarrels: OilBarrel[];
   };
   resetWorld: (world: {
     teams: Team[];
@@ -80,9 +91,11 @@ interface BattleCanvasProps {
   initialUnits: ArmyUnit[];
   initialBoats: Boat[];
   initialBombs?: Record<string, number>;
+  initialOilBarrels?: OilBarrel[];
   alliances: Record<string, string[]>;
   nukeTargetingTeamId?: string | null;
   onNukeLaunched?: () => void;
+  onOilPayout?: (payouts: OilPayoutNotice[]) => void;
   swapPickMode?: 'IDLE' | 'PICK_FIRST' | 'PICK_SECOND';
   swapFirstIds?: string[];
   swapSecondIds?: string[];
@@ -94,7 +107,8 @@ interface BattleCanvasProps {
     selectedBoatCount: number,
     topBoatAction: TopBoatAction | null,
     bombCounts: Record<string, number>,
-    nonKingLandCounts: Record<string, number>
+    nonKingLandCounts: Record<string, number>,
+    oilBarrelCounts: Record<string, number>
   ) => void;
   onBattleLog: (entry: BattleLogEntry) => void;
 }
@@ -127,9 +141,11 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
       initialUnits,
       initialBoats,
       initialBombs = {},
+      initialOilBarrels,
       alliances,
       nukeTargetingTeamId = null,
       onNukeLaunched,
+      onOilPayout,
       swapPickMode = 'IDLE',
       swapFirstIds = [],
       swapSecondIds = [],
@@ -142,6 +158,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const mapImageRef = useRef<HTMLImageElement | null>(null);
+    const oilBarrelImageRef = useRef<HTMLImageElement | null>(null);
     const waterMaskRef = useRef<Uint8Array | null>(null);
     const [mapLoaded, setMapLoaded] = useState(false);
     const [isPanningCursor, setIsPanningCursor] = useState(false);
@@ -150,6 +167,12 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
     const boatsRef = useRef<Boat[]>(initialBoats.map((b) => ({ ...b })));
     const teamsRef = useRef<Team[]>(teams.map((t) => ({ ...t })));
     const bombsByTeamRef = useRef<Record<string, number>>({ ...initialBombs });
+    const oilBarrelsRef = useRef<OilBarrel[]>(
+      initialOilBarrels && initialOilBarrels.length === 10
+        ? initialOilBarrels.map((b) => ({ ...b }))
+        : createInitialOilBarrels()
+    );
+    const oilTimerRef = useRef(0);
     const activeBombsRef = useRef<NuclearBomb[]>([]);
     const projectilesRef = useRef<Projectile[]>([]);
     const particlesRef = useRef<Particle[]>([]);
@@ -183,12 +206,14 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
       onBattleLog,
       onSwapPickChange,
       onNukeLaunched,
+      onOilPayout,
     });
     callbacksRef.current = {
       onStatsSync,
       onBattleLog,
       onSwapPickChange,
       onNukeLaunched,
+      onOilPayout,
     };
 
     const pointerStateRef = useRef<{
@@ -228,6 +253,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
     const syncStatsNow = useCallback(() => {
       const counts: Record<string, number> = {};
       const nonKingLandCounts: Record<string, number> = {};
+      const oilBarrelCounts: Record<string, number> = {};
       const boatStatus: Record<string, { alive: boolean; passengers: number }> = {};
       let selectedUnits = 0;
       let selectedBoats = 0;
@@ -235,7 +261,15 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
       for (const t of teamsRef.current) {
         counts[t.id] = 0;
         nonKingLandCounts[t.id] = 0;
+        oilBarrelCounts[t.id] = 0;
         boatStatus[t.id] = { alive: false, passengers: 0 };
+      }
+
+      for (const barrel of oilBarrelsRef.current) {
+        if (barrel.ownerTeamId) {
+          oilBarrelCounts[barrel.ownerTeamId] =
+            (oilBarrelCounts[barrel.ownerTeamId] ?? 0) + 1;
+        }
       }
 
       for (const u of unitsRef.current) {
@@ -314,12 +348,19 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
         selectedBoats,
         topAction,
         { ...bombsByTeamRef.current },
-        nonKingLandCounts
+        nonKingLandCounts,
+        oilBarrelCounts
       );
     }, []);
 
-    // Load map image and compute flood-fill water mask
+    // Load map image, oil barrel icon, and compute flood-fill water mask
     useEffect(() => {
+      const barrelImg = new Image();
+      barrelImg.src = OIL_BARREL_IMAGE_SRC;
+      barrelImg.onload = () => {
+        oilBarrelImageRef.current = barrelImg;
+      };
+
       const img = new Image();
       img.src = MAP_IMAGE_SRC;
       img.onload = () => {
@@ -343,6 +384,15 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
             if (water) {
               b.x = water.x;
               b.y = water.y;
+            }
+          }
+        }
+        for (const barrel of oilBarrelsRef.current) {
+          if (isWaterAt(mask, barrel.x, barrel.y)) {
+            const land = findNearestLand(mask, barrel.x, barrel.y, 140);
+            if (land) {
+              barrel.x = land.x;
+              barrel.y = land.y;
             }
           }
         }
@@ -724,6 +774,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
             passengers: b.passengers.map((p) => ({ ...p, selected: false })),
           })),
           bombsByTeam: { ...bombsByTeamRef.current },
+          oilBarrels: oilBarrelsRef.current.map((b) => ({ ...b })),
         }),
         resetWorld: (world) => {
           teamsRef.current = world.teams.map((t) => ({ ...t }));
@@ -733,6 +784,8 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
             passengers: b.passengers.map((p) => ({ ...p })),
           }));
           bombsByTeamRef.current = {};
+          oilBarrelsRef.current = createInitialOilBarrels();
+          oilTimerRef.current = 0;
           activeBombsRef.current = [];
           projectilesRef.current = [];
           particlesRef.current = [];
@@ -756,6 +809,15 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
                 if (water) {
                   b.x = water.x;
                   b.y = water.y;
+                }
+              }
+            }
+            for (const barrel of oilBarrelsRef.current) {
+              if (isWaterAt(mask, barrel.x, barrel.y)) {
+                const land = findNearestLand(mask, barrel.x, barrel.y, 140);
+                if (land) {
+                  barrel.x = land.x;
+                  barrel.y = land.y;
                 }
               }
             }
@@ -986,12 +1048,17 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
         buyBomb: (teamId: string) => {
           const team = teamsRef.current.find((t) => t.id === teamId);
           if (!team) return;
+          const ownedBarrels = oilBarrelsRef.current.filter(
+            (b) => b.ownerTeamId === teamId
+          ).length;
+          const cost = Math.max(1, 10 - ownedBarrels * 2);
+
           const nonKingLand = unitsRef.current.filter(
             (u) => u.teamId === teamId && !u.isKing
           );
-          if (nonKingLand.length < 10) return;
+          if (nonKingLand.length < cost) return;
 
-          const spent = nonKingLand.slice(0, 10);
+          const spent = nonKingLand.slice(0, cost);
           const spentIds = new Set(spent.map((u) => u.id));
           unitsRef.current = unitsRef.current.filter((u) => !spentIds.has(u.id));
           bombsByTeamRef.current[teamId] =
@@ -1019,7 +1086,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           soundEngine.playOrder();
           callbacksRef.current.onBattleLog({
             id: `buybomb-${Date.now()}-${teamId}`,
-            text: `${team.name} bought 1 nuclear bomb (-10 people)`,
+            text: `${team.name} bought 1 nuclear bomb (-${cost} people)`,
             color: team.color,
             timestamp: Date.now(),
           });
@@ -2598,6 +2665,184 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           activeBombsRef.current = stillFlying;
         }
 
+        // 7. Oil barrel capture & silent 60-second +3 payout
+        for (const barrel of oilBarrelsRef.current) {
+          const nearby = unitsRef.current.filter(
+            (u) => Math.hypot(u.x - barrel.x, u.y - barrel.y) <= 20
+          );
+          if (nearby.length === 0) continue;
+
+          const teamScores = new Map<
+            string,
+            { count: number; closest: number }
+          >();
+          for (const u of nearby) {
+            const d = Math.hypot(u.x - barrel.x, u.y - barrel.y);
+            const prev = teamScores.get(u.teamId);
+            if (!prev) {
+              teamScores.set(u.teamId, { count: 1, closest: d });
+            } else {
+              prev.count += 1;
+              if (d < prev.closest) prev.closest = d;
+            }
+          }
+
+          let bestTeamId: string | null = null;
+          let bestCount = -1;
+          let bestDist = Infinity;
+          for (const [tid, score] of teamScores.entries()) {
+            if (
+              score.count > bestCount ||
+              (score.count === bestCount && score.closest < bestDist)
+            ) {
+              bestTeamId = tid;
+              bestCount = score.count;
+              bestDist = score.closest;
+            }
+          }
+
+          const currentOwnerScore = barrel.ownerTeamId
+            ? teamScores.get(barrel.ownerTeamId)
+            : undefined;
+          const keepCurrent =
+            currentOwnerScore !== undefined &&
+            currentOwnerScore.count >= bestCount;
+
+          if (!keepCurrent && bestTeamId && bestTeamId !== barrel.ownerTeamId) {
+            barrel.ownerTeamId = bestTeamId;
+            const ownerTeam = teamMap.get(bestTeamId);
+            const c = ownerTeam?.color ?? '#D97706';
+            orderPulsesRef.current.push({
+              x: barrel.x,
+              y: barrel.y,
+              alpha: 0.95,
+              radius: 10,
+              color: c,
+            });
+            floatingTextsRef.current.push({
+              id: `ft-oilcap-${now}-${barrel.id}`,
+              x: barrel.x,
+              y: barrel.y - 18,
+              text: `${ownerTeam?.name ?? 'Captured'} Oil`,
+              color: c,
+              alpha: 1,
+              vy: -14,
+            });
+            soundEngine.playOrder();
+            callbacksRef.current.onBattleLog({
+              id: `oilcap-${Date.now()}-${barrel.id}`,
+              text: `${ownerTeam?.name ?? 'Nation'} captured an oil barrel`,
+              color: c,
+              timestamp: Date.now(),
+            });
+            statsDirty = true;
+          }
+        }
+
+        oilTimerRef.current += dt;
+        if (oilTimerRef.current >= 60) {
+          oilTimerRef.current -= 60;
+          const ownedCounts: Record<string, number> = {};
+          const firstOwnedBarrel: Record<string, OilBarrel> = {};
+          for (const barrel of oilBarrelsRef.current) {
+            if (barrel.ownerTeamId) {
+              ownedCounts[barrel.ownerTeamId] =
+                (ownedCounts[barrel.ownerTeamId] ?? 0) + 1;
+              if (!firstOwnedBarrel[barrel.ownerTeamId]) {
+                firstOwnedBarrel[barrel.ownerTeamId] = barrel;
+              }
+            }
+          }
+
+          const payouts: OilPayoutNotice[] = [];
+          for (const team of teamsRef.current) {
+            const barrelCount = ownedCounts[team.id] ?? 0;
+            if (barrelCount <= 0) continue;
+
+            const teamUnits = unitsRef.current.filter(
+              (u) => u.teamId === team.id
+            );
+            const hasBoat = boatsRef.current.some((b) => b.teamId === team.id);
+            if (teamUnits.length === 0 && !hasBoat) continue;
+
+            const amount = 3 * barrelCount;
+            const kingOnLand = teamUnits.find((u) => u.isKing);
+            const boatWithKing = boatsRef.current.find((b) =>
+              b.passengers.some((p) => p.teamId === team.id && p.isKing)
+            );
+            const ownedBarrel = firstOwnedBarrel[team.id];
+
+            let cx = ownedBarrel?.x ?? team.homeX;
+            let cy = ownedBarrel?.y ?? team.homeY;
+            if (kingOnLand) {
+              cx = kingOnLand.x;
+              cy = kingOnLand.y;
+            } else if (boatWithKing) {
+              const nearLand = findNearestLand(
+                mask,
+                boatWithKing.x,
+                boatWithKing.y,
+                120
+              );
+              if (nearLand) {
+                cx = nearLand.x;
+                cy = nearLand.y;
+              }
+            } else if (teamUnits.length > 0) {
+              cx = teamUnits.reduce((s, u) => s + u.x, 0) / teamUnits.length;
+              cy = teamUnits.reduce((s, u) => s + u.y, 0) / teamUnits.length;
+            }
+
+            for (let i = 0; i < amount; i++) {
+              const ang = (Math.PI * 2 * i) / amount + Math.random() * 0.35;
+              const dist = 10 + Math.random() * 14;
+              const rawX = cx + Math.cos(ang) * dist;
+              const rawY = cy + Math.sin(ang) * dist;
+              const land = findNearestLand(mask, rawX, rawY, 80) ?? {
+                x: cx,
+                y: cy,
+              };
+              unitsRef.current.push(createArmyUnit(team.id, land.x, land.y));
+            }
+
+            orderPulsesRef.current.push({
+              x: cx,
+              y: cy,
+              alpha: 0.95,
+              radius: 10,
+              color: team.color,
+            });
+            floatingTextsRef.current.push({
+              id: `ft-oilpay-${now}-${team.id}`,
+              x: cx,
+              y: cy - 14,
+              text: `+${amount} Oil Bonus`,
+              color: team.color,
+              alpha: 1,
+              vy: -16,
+            });
+
+            payouts.push({
+              teamId: team.id,
+              teamName: team.name,
+              teamColor: team.color,
+              amount,
+            });
+            callbacksRef.current.onBattleLog({
+              id: `oilpay-${Date.now()}-${team.id}`,
+              text: `${team.name} get +${amount}`,
+              color: team.color,
+              timestamp: Date.now(),
+            });
+          }
+
+          if (payouts.length > 0) {
+            soundEngine.playAttachChime();
+            callbacksRef.current.onOilPayout?.(payouts);
+            statsDirty = true;
+          }
+        }
+
         // Particles & Floating Texts & Pulses
         particlesRef.current = particlesRef.current.filter((pt) => {
           pt.x += pt.vx * dt;
@@ -2702,6 +2947,62 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
               ctx.lineWidth = 1.6;
               ctx.stroke();
               ctx.globalAlpha = 1;
+            }
+
+            // Render 10 Oil Barrels
+            for (const barrel of oilBarrelsRef.current) {
+              const ownerTeam = barrel.ownerTeamId
+                ? teamMap.get(barrel.ownerTeamId)
+                : undefined;
+
+              // Ownership territory ring
+              if (ownerTeam) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(barrel.x, barrel.y, 13, 0, Math.PI * 2);
+                ctx.fillStyle = ownerTeam.color;
+                ctx.globalAlpha = 0.2;
+                ctx.fill();
+                ctx.globalAlpha = 0.92;
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = ownerTeam.color;
+                ctx.stroke();
+                ctx.restore();
+              } else {
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(barrel.x, barrel.y, 12, 0, Math.PI * 2);
+                ctx.setLineDash([3, 3]);
+                ctx.lineWidth = 1.1;
+                ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+                ctx.stroke();
+                ctx.restore();
+              }
+
+              // Ground shadow
+              ctx.beginPath();
+              ctx.ellipse(barrel.x, barrel.y + 7, 6.5, 2.8, 0, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+              ctx.fill();
+
+              const bImg = oilBarrelImageRef.current;
+              if (bImg && bImg.complete && bImg.naturalWidth > 0) {
+                const bh = 18;
+                const bw = bh * (bImg.naturalWidth / bImg.naturalHeight);
+                ctx.drawImage(
+                  bImg,
+                  barrel.x - bw / 2,
+                  barrel.y - bh / 2,
+                  bw,
+                  bh
+                );
+              } else {
+                ctx.fillStyle = '#F59E0B';
+                ctx.strokeStyle = '#0F172A';
+                ctx.lineWidth = 1.2;
+                ctx.fillRect(barrel.x - 5, barrel.y - 7.5, 10, 15);
+                ctx.strokeRect(barrel.x - 5, barrel.y - 7.5, 10, 15);
+              }
             }
 
             // Render Boats

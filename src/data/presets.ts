@@ -1,8 +1,10 @@
-import { ArmyUnit, Boat, Team } from '../types/game';
+import { ArmyUnit, Boat, OilBarrel, StrategicHub, Team } from '../types/game';
 
 export const MAP_WIDTH = 1531;
 export const MAP_HEIGHT = 980;
 export const MAP_IMAGE_SRC = '/assets/aistudio/image_5ad39116.png';
+export const OIL_BARREL_IMAGE_SRC =
+  '/assets/aistudio/oil-barrel-clipart-design-illustration-free-png_77014c51.webp';
 
 export const TEAM_COLOR_PALETTE = [
   { label: 'Yellow (Arabs)', color: '#EAB308' },
@@ -266,6 +268,46 @@ const NATION_BLUEPRINTS: NationBlueprint[] = [
     ],
   },
 ];
+
+export const STRATEGIC_HUB_PRESETS: Array<{
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+}> = [
+  { id: 'hub-europe', name: 'Europe Hub', x: 735, y: 288 },
+  { id: 'hub-suez', name: 'Suez Hub', x: 862, y: 422 },
+  { id: 'hub-panama', name: 'Panama Hub', x: 420, y: 525 },
+  { id: 'hub-malacca', name: 'Malacca Hub', x: 1126, y: 522 },
+  { id: 'hub-cape', name: 'Cape Hub', x: 778, y: 690 },
+];
+
+export function createInitialHubs(): StrategicHub[] {
+  return STRATEGIC_HUB_PRESETS.map((h) => ({
+    ...h,
+    ownerTeamId: null,
+  }));
+}
+
+export const OIL_BARREL_PRESETS: Array<{ id: string; x: number; y: number }> = [
+  { id: 'oil-1', x: 235, y: 230 },
+  { id: 'oil-2', x: 345, y: 385 },
+  { id: 'oil-3', x: 442, y: 540 },
+  { id: 'oil-4', x: 738, y: 226 },
+  { id: 'oil-5', x: 695, y: 526 },
+  { id: 'oil-6', x: 945, y: 422 },
+  { id: 'oil-7', x: 968, y: 295 },
+  { id: 'oil-8', x: 1115, y: 195 },
+  { id: 'oil-9', x: 1176, y: 480 },
+  { id: 'oil-10', x: 1236, y: 680 },
+];
+
+export function createInitialOilBarrels(): OilBarrel[] {
+  return OIL_BARREL_PRESETS.map((b) => ({
+    ...b,
+    ownerTeamId: null,
+  }));
+}
 
 export function createInitialWorld(): {
   teams: Team[];

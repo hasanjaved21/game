@@ -108,6 +108,31 @@ export interface NuclearBomb {
   color: string;
 }
 
+export interface Bunker {
+  id: string;
+  teamId: string;
+  x: number;
+  y: number;
+  shieldRadius: number;
+  charges: number;
+  selected: boolean;
+}
+
+export interface StrategicHub {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  ownerTeamId: string | null;
+}
+
+export interface OilBarrel {
+  id: string;
+  x: number;
+  y: number;
+  ownerTeamId: string | null;
+}
+
 export interface WheelEntry {
   id: string;
   name: string;
